@@ -42,7 +42,6 @@ class FeaturePreprocessor:
         # This property will store the names of columns created during one-hot encoding.
         self.one_hot_column_names: List[str] = []
 
-        # The pipeline definition no longer includes one-hot encoding as it's a special case.
         self.pipeline_steps = [
             ("feature_interactions", transformations.apply_feature_interactions),
             ("fillna", lambda df, cfg, log: transformations.apply_fillna(
@@ -58,8 +57,8 @@ class FeaturePreprocessor:
             self, raw_dataframe: pd.DataFrame, training: bool = True
     ) -> Tuple[pd.DataFrame, pd.Series, pd.Series]:
         """Executes the full preprocessing pipeline in the correct order."""
-        self.logger.info("\n*️⃣ Preprocessing Features:")
-        self.logger.info(f"   - Processing {len(raw_dataframe)} total records.")
+        self.logger.info("\n🔷Preprocessing Features:\n")
+        self.logger.info(f"   {len(raw_dataframe)}  records.")
 
         try:
             processed_df = raw_dataframe.copy()
@@ -127,10 +126,11 @@ class FeaturePreprocessor:
 
     def _validate_feature_coverage(self, X: pd.DataFrame) -> None:
         """Validates that each feature column has some non-zero coverage."""
-        self.logger.info("\n*️⃣ Feature column coverage:")
+        self.logger.info("\n✳️ Feature column coverage:\n")
         for col in X.columns:
             _validate_tag(X, col, threshold=1, logger=self.logger)
 
+        self.logger.info("\n")
 
 # ---  Utility Functions ---
 
@@ -148,7 +148,8 @@ def _validate_tag(df: pd.DataFrame, column: str, threshold: float = None, logger
 
     is_valid = pct_filled >= (threshold / 100)
     status_emoji = "🆗" if is_valid else "⚠️"
+    column_name = f"{column}:"
     logger.info(
-        f"   {status_emoji} {column:<15}: {pct_filled:.2%} filled (threshold: {threshold:.0f}%)"
+        f"      {status_emoji} {column_name:<20} {pct_filled:>7.2%} filled"
     )
     return is_valid

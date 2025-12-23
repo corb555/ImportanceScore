@@ -21,6 +21,7 @@ import sys
 from typing import Dict, Any, Optional
 
 import pandas as pd
+from sklearn.ensemble import IsolationForest
 from sklearn.preprocessing import MinMaxScaler
 
 from ImportanceScore.data_loader import MODEL_CONFIG_SCHEMA, CLASSIFICATION_SCHEMA
@@ -87,6 +88,7 @@ class ModelPredictor:
             self.preprocessing_config, self.category, self.model_name
         )
 
+
     def run_predictions(self, features_path: Path) -> None:
         """Loads data, preprocesses features, and generates raw model scores.
 
@@ -98,14 +100,14 @@ class ModelPredictor:
         Args:
             features_path (Path): The path to the input features CSV file.
         """
-        join_key = self.preprocessing_config.get("join_key", "node_id")
+        join_key = self.preprocessing_config.get("join_key", "osm_id")
         self.original_features_df = pd.read_csv(features_path, dtype={join_key: str})
 
         self.preprocessed_features_df, _, _ = self.preprocessor.transform(
             self.original_features_df, training=False
         )
 
-        print("➡️ Running predictions...")
+        print("➡️ Calculating predictions...")
 
         # --- STAGE 1: Compute Once, Use Twice ---
         # This block  gets both scores and explanations for the WLM
@@ -137,7 +139,7 @@ class ModelPredictor:
       The model produced invalid (NaN) scores. This is caused by unhandled
       missing values in the input features. Please update the 'fillna'
       section in '{self.category}_model.yml' to provide a default value.
-"""
+    """
             print(error_message)
             sys.exit(1)
 
@@ -162,6 +164,92 @@ class ModelPredictor:
         else:
             print("   - Skipping SHAP contributions: 'shap' library is not installed.")
 
+    def find_and_save_anomalies(self, anomaly_output_path: Path) -> None:
+        """Finds and saves data anomalies with explanatory Z-scores.
+
+        This method uses Isolation Forest to find anomalous rows, then enriches
+        the output by calculating the Z-score for each feature relative to its
+        peer group, instantly highlighting *why* a row is considered an anomaly.
+
+        Args:
+            anomaly_output_path (Path): The path to save the anomalies CSV file.
+        """
+        print("➡️ Finding and explaining potential data anomalies...")
+
+        features_to_check = self.preprocessed_features_df
+        if features_to_check.empty:
+            print(" ⚠️  - Skipping anomaly detection: No data to process.")
+            return
+
+        iso_forest = IsolationForest(contamination='auto', random_state=42)
+        predictions = iso_forest.fit_predict(features_to_check)
+        anomaly_indices = [i for i, p in enumerate(predictions) if p == -1]
+
+        if not anomaly_indices:
+            print("   - No significant anomalies found.")
+            return
+
+        print(f"   - Found {len(anomaly_indices)} potential anomalies. Now calculating deviation scores...")
+
+        # --- Calculate Z-Scores for Explanation ---
+        # Combine original and preprocessed data for calculations.
+        combined_df_with_duplicates = pd.concat([self.original_features_df, self.preprocessed_features_df], axis=1)
+
+        # Use .loc to select unique columns, keeping the LAST occurrence
+        # of any duplicates. Add .copy() to create a new, independent DataFrame
+        # and prevent the SettingWithCopyWarning.
+        combined_df = combined_df_with_duplicates.loc[:, ~combined_df_with_duplicates.columns.duplicated(keep='last')].copy()
+
+        zscore_cols = []
+
+        grouping_key = self.anomaly_group_key
+
+        if grouping_key and grouping_key in combined_df.columns:
+            print(f"   - Grouping peers by '{grouping_key}' to calculate deviation.")
+
+            for col in features_to_check.columns:
+                zscore_col_name = f"{col}_zscore"
+                group_mean = combined_df.groupby(grouping_key)[col].transform('mean')
+                group_std = combined_df.groupby(grouping_key)[col].transform('std')
+                # This assignment is now safe because combined_df is explicitly a copy.
+                combined_df[zscore_col_name] = (combined_df[col] - group_mean) / group_std.replace(0, 1)
+                zscore_cols.append(zscore_col_name)
+        else:
+            # Provide a specific, actionable error message.
+            print("\n  ⚠️  - WARNING: Cannot generate anomaly deviation scores. ")
+            if not grouping_key:
+                print("      - Reason: The 'anomaly_group_key' is not defined in your model's .yml config file.")
+                print("      - To Fix: Add 'anomaly_group_key: <column_name>' to your config.  This column should include a way to group items (e.g. sub_category)")
+            else: # The key was defined, but the column doesn't exist.
+                print(f"      - Reason: The specified grouping key '{grouping_key}' was not found as a column in the input data.")
+                print(f"      - Available columns are: {list(self.original_features_df.columns)}")
+                print(f"      - To Fix: Check for a typo or ensure the column '{grouping_key}' is present in your features CSV.")
+            print()
+
+        # 1. Select the anomalous rows from the original data.
+        #    This is still a slice, but we will not modify it directly.
+        anomaly_base_df = self.original_features_df.iloc[anomaly_indices]
+
+        # 2. Build the final report by explicitly constructing a new DataFrame.
+        if zscore_cols:
+            # Select the corresponding Z-score rows from the enriched combined_df.
+            anomaly_zscores_df = combined_df.iloc[anomaly_indices][zscore_cols]
+
+            # Create a list of the DataFrames to concatenate side-by-side.
+            # Resetting the index on both ensures a clean, unambiguous alignment.
+            frames_to_concat = [
+                anomaly_base_df.reset_index(drop=True),
+                anomaly_zscores_df.reset_index(drop=True)
+            ]
+            final_anomaly_df = pd.concat(frames_to_concat, axis=1)
+        else:
+            # If no z-scores were calculated, the final report is just the base data.
+            # The .copy() here is the final signal to Pandas that this is a new object.
+            final_anomaly_df = anomaly_base_df.copy()
+
+        final_anomaly_df.to_csv(anomaly_output_path, index=False, float_format='%.2f')
+        print(f"✅ Anomalies report saved to {anomaly_output_path}")
+
     def _explain_with_native_method(self, output_path: Path) -> None:
         """Generates explanations for models with a built-in method (e.g., WLM)."""
         print(f"   - Generating built-in contributions for '{self.model_name}'...")
@@ -174,13 +262,22 @@ class ModelPredictor:
                 columns={"total_contribution": self.score_column_name}, inplace=True
             )
 
-        join_key = self.preprocessing_config.get("join_key", "node_id")
+        join_key = self.preprocessing_config.get("join_key", "osm_id")
         item_name_key = self.preprocessing_config.get("item_name_key", "item_name")
         metadata_cols = [join_key, item_name_key]
 
         valid_metadata_cols = [
             col for col in metadata_cols if col in self.original_features_df.columns
         ]
+
+        # Identify all columns that represent a feature's contribution.
+        # This includes the individual feature scores (ending in '_X') and the final score.
+        contribution_cols = [col for col in explanation_df.columns if col.endswith('_X')]
+        if self.score_column_name in explanation_df.columns:
+            contribution_cols.append(self.score_column_name)
+
+        # Round only the contribution columns to 1 decimal place for readability.
+        explanation_df[contribution_cols] = explanation_df[contribution_cols].round(1)
 
         # Join the original metadata with the full explanation table.
         final_debug_df = self.original_features_df[valid_metadata_cols].join(explanation_df)
@@ -246,6 +343,8 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True, help="Path for the output scores CSV file.")
     parser.add_argument("--category", type=str, required=True, help="Category name (e.g., 'poi').")
     parser.add_argument("--explain", action="store_true", help="Generate a feature contribution report.")
+    #parser.add_argument("--show-anomalies", action="store_true", help="Generate a report of data anomalies.")
+
     parser.add_argument("--log-level", type=int, default=4, help="Set log level.")
     args = parser.parse_args()
 
@@ -255,12 +354,19 @@ def main() -> None:
         # Create a path like '.../my_output_explain.csv' from '.../my_output.csv'
         explain_path = out_p.with_name(f"{out_p.stem}_explain{out_p.suffix}")
 
+    #anomaly_path = None
+    #if args.show_anomalies:
+    #    out_p = args.output
+        # Create a path like '.../my_output_anomalies.csv'
+    #    anomaly_path = out_p.with_name(f"{out_p.stem}_anomalies{out_p.suffix}")
+
     file_paths = {
         "model_path": args.model,
         "features_path": args.features,
         "config_path": args.config,
         "output_path": args.output,
         "explain_path": explain_path,
+  #      "anomaly_path": anomaly_path,
     }
 
     # --- STAGE 1: Load Artifacts and Live Configuration ---
@@ -302,7 +408,7 @@ def main() -> None:
     }
 
     # --- STAGE 4: Print Configuration Summary ---
-    print("\n*️⃣ Score Prediction Configuration:")
+    print("\n🔷Score Prediction Configuration:")
     print(f"   - Category: {args.category}")
     print(f"   - Model:    {file_paths['model_path']} (Name: {model_name})")
     print(f"   - Features: {file_paths['features_path']}")
@@ -310,6 +416,7 @@ def main() -> None:
     print(f"   - Output:   {file_paths['output_path']}")
     if args.explain:
         print(f"   - Explain:  {file_paths['explain_path']}")
+
     print()
 
     # --- STAGE 5: Instantiate the Predictor and Run the Pipeline ---
@@ -323,7 +430,7 @@ def main() -> None:
         predictor.save_results(file_paths["output_path"])
         print("\n✅ Prediction complete.")
     except Exception as e:
-        print(f"\n   ❌ An unexpected error occurred: {e}")
+        print(f"\n   ❌ Error: {e}")
         sys.exit(1)
 
 

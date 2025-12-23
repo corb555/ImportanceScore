@@ -1,9 +1,8 @@
 
 # ImportanceScore
 
-**ImportanceScore** is a configurable ML based tool suite designed to answer : "How important is this item 
-relative to its peers?" It transforms raw feature data 
-into a meaningful importance score by applying either supervised machine learning or explicit, rule-based logic.
+**ImportanceScore** is a configurable ML based tool suite designed to create a meaningful importance score by applying either 
+supervised machine learning or explicit, rule-based logic.
 **ImportanceScore**  externalizes all configuration to  ensure your scoring process
 is **automated, repeatable, and scalable**.
 
@@ -47,7 +46,7 @@ The `train_model.py` script creates an archivable model artifact.
 *   For the **WLM**, this is a configuration snapshot that bakes your rules into a model file.
 
 ```bash
-python train_model.py <segment> <category>
+ 
 ```
 
 ### 3. Predict
@@ -55,14 +54,14 @@ python train_model.py <segment> <category>
 The `predict_model.py` script uses the trained model artifact to score new data. This step ensures that predictions are consistent and reproducible.
 
 ```bash
-python predict_model.py <segment> <category>
+ 
 ```
 ---
 
 #### Directory Structure
 
-This system is built around
-two key concepts: **`category`** and **`segment`**.
+This system uses
+two key organizing concepts: **`category`** and **`segment`**.
 
 *   **`category`**: A reusable blueprint for a *type* of data (e.g., `peaks`, `poi`).
 *   **`segment`**: A specific *subset* of data being processed (e.g., `uswest`, `yellowstone`).

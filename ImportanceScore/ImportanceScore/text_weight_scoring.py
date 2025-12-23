@@ -3,144 +3,213 @@
 from pathlib import Path
 import string
 import sys
-from typing import Dict, List, Literal, Tuple
+from typing import Dict, List, Tuple
+import unicodedata
+
 
 from flashtext import KeywordProcessor
 import pandas as pd
 
 from ImportanceScore.manifest import Manifest
 
+def normalize_text(text: str) -> str:
+    """
+    Performs robust Unicode normalization and lowercasing on a string.
+    This ensures that text with special characters and diacritics is handled
+    consistently for matching.
+    """
+    if not isinstance(text, str):
+        return ''
+    # NFKC normalization is a standard, robust method for preparing text for matching.
+    # It handles diacritics and converts to a canonical lowercase form.
+    return unicodedata.normalize('NFKC', text).lower()
 
 class _TextScorer:
-    def __init__(
-            self, phrases_with_scores: Dict[str, int],
-            strategy: Literal['CUMULATIVE', 'HIGHEST', 'LONGEST_MATCH']
-    ):
-        self.strategy = strategy
-        self.keyword_processor = KeywordProcessor(case_sensitive=False)
+    """
+    A high-performance text scorer for 'contains' substring matching,
+    powered by the flashtext library.
+    """
+    def __init__(self, phrases_with_scores: Dict[str, int]):
+        """
+        Initializes the scorer with a dictionary of phrases and their scores.
+
+        Args:
+            phrases_with_scores (Dict[str, int]): A dictionary where keys are
+                the phrases to search for (already normalized) and values are
+                the scores to return upon match.
+        """
+        self.keyword_processor = KeywordProcessor(case_sensitive=True)
+
+        # Customize non-word characters for better matching of phrases.
         custom_non_word_chars = set(string.punctuation)
         if '-' in custom_non_word_chars: custom_non_word_chars.remove('-')
         if "'" in custom_non_word_chars: custom_non_word_chars.remove("'")
         self.keyword_processor.non_word_characters = custom_non_word_chars
+
         for phrase, score in phrases_with_scores.items():
-            self.keyword_processor.add_keyword(phrase, (phrase, score))
+            self.keyword_processor.add_keyword(phrase, score)
 
     def __call__(self, text: str) -> int:
-        if not isinstance(text, str): return 0
-        found_keywords = self.keyword_processor.extract_keywords(text)
-        if not found_keywords: return 0
-        if self.strategy == 'CUMULATIVE': return sum(score for _, score in found_keywords)
-        if self.strategy == 'HIGHEST': return max(score for _, score in found_keywords)
-        if self.strategy == 'LONGEST_MATCH':
-            longest_match = max(found_keywords, key=lambda item: len(item[0]))
-            return longest_match[1]
-        return 0
+        """
+        Finds keywords in the given text and returns the score of the
+        longest matching keyword found.
+
+        Args:
+            text (str): The text to search within (should be pre-normalized).
+
+        Returns:
+            int: The score of the best (longest) match, or 0 if no match is found.
+        """
+        if not text:
+            return 0
+
+        # Find all keywords. The payload is the score itself.
+        found_keywords = self.keyword_processor.extract_keywords(text, span_info=True)
+        if not found_keywords:
+            return 0
+
+        # LONGEST_MATCH logic: find the keyword with the longest string length
+        # This prevents a short phrase like "Park" from matching in "National Park"
+        # if "National Park" is also a keyword.
+        best_match = max(found_keywords, key=lambda item: (item[2] - item[1]))
+        return best_match[0] # The payload (score) is the first item in the tuple
 
 
 def apply_text_weights(
         df: pd.DataFrame, text_weight_columns: List[str], category: str,
-        config_dir: str = "config",
-        strategy: Literal['CUMULATIVE', 'HIGHEST', 'LONGEST_MATCH'] = 'CUMULATIVE',
-        verbose: bool = True
+        config_dir: str = "config", verbose: bool = True
 ) -> None:
     """
-    Applies text-based weight scores to specified columns.
-    ... (docstring remains the same) ...
+    Applies text-based weight scores using a high-performance hybrid approach.
+
+    This function processes specified text columns in a DataFrame, applying
+    scores based on 'match' and 'contains' rules from a YAML config. It is
+    optimized for large datasets and handles special characters via Unicode
+    normalization.
     """
-
     for col in text_weight_columns:
-        config_path = Path(config_dir) / f"{category}_{col}_text_weights.yml"
-        log_msg(verbose, f" ➡️ Text weight config: {config_path}")
+        config_path = Path(config_dir) / f"{category}_{col}_weights.yml"
+        log_msg(verbose, f" ➡️ Applying text weights from: {config_path}")
 
-        # ---  Read both phrases and special scores ---
-        phrases_with_scores, special_scores = read_text_weights_config(config_path, verbose=verbose)
+        try:
+            contains_phrases, match_phrases = read_text_weights_config(config_path)
+        except (FileNotFoundError, ValueError) as e:
+            # Print the error and exit the entire script.
+            log_msg(True, f"\n   ❌ FATAL ERROR: {e}\n")
+            sys.exit(1)
+
         score_col = f"{col}_score"
 
         if col not in df.columns:
             df[score_col] = 0
-            log_msg(True, f"  ⚠️ Warning: Column '{col}' not found. Assigned default score of 0.")
+            log_msg(True, f"   Column '{col}' not found. Creating empty score column '{score_col}'.")
             continue
 
-        # --- Apply phrase scores and special scores ---
-        # 1. Calculate phrase-based scores for all rows.
-        #    The _TextScorer handles non-string/empty values by returning 0.
-        if phrases_with_scores:
-            scorer = _TextScorer(phrases_with_scores, strategy)
-            phrase_scores = df[col].apply(scorer)
-        else:
-            phrase_scores = 0  # No phrases, so all phrase scores are 0
+        df[score_col] = 0
 
-        # 2. Get the score for empty values, defaulting to 0 if not specified.
-        on_empty_score = special_scores.get('on_empty', 0)
+        # Normalize the entire text column once for efficiency.
+        normalized_text_series = df[col].fillna('').apply(normalize_text)
 
-        # 3. Create the final score column.
-        #    - If a row's value is null/empty, use `on_empty_score`.
-        #    - Otherwise, use the calculated `phrase_scores`.
-        is_empty_mask = pd.isnull(df[col]) | (df[col] == '')
-        df[score_col] = phrase_scores.where(~is_empty_mask, on_empty_score)
+        # --- STAGE 1: Apply match matches first (highest precedence) ---
+        if match_phrases:
+            normalized_match = {normalize_text(p): w for p, w in match_phrases.items()}
+            for phrase, weight in normalized_match.items():
+                mask = (normalized_text_series == phrase)
+                df.loc[mask, score_col] = weight
+
+        # --- STAGE 2: Apply CONTAINS matches to remaining rows ---
+        if contains_phrases:
+            normalized_contains = {normalize_text(p): w for p, w in contains_phrases.items()}
+
+            # Create a mask for rows that have NOT yet received an match score.
+            unscored_mask = (df[score_col] == 0)
+
+            # Only process the subset of the DataFrame that needs it.
+            unscored_series = normalized_text_series[unscored_mask]
+
+            if not unscored_series.empty:
+                scorer = _TextScorer(normalized_contains)
+                # Apply the fast scorer to the unscored (and normalized) rows.
+                contains_scores = unscored_series.apply(scorer)
+                # Assign the results back to the main DataFrame.
+                df.loc[unscored_mask, score_col] = contains_scores
 
         matches = (df[score_col] != 0).sum()
-        log_msg(verbose, f"  ✅  Assigned text weights to '{score_col}' for {matches} rows.")
+        log_msg(verbose, f"  ✅ Assigned text weights to '{score_col}' for {matches} rows.")
 
-
-def read_text_weights_config(path: Path, verbose: bool = False) -> Tuple[
-    Dict[str, int], Dict[str, int]]:
+def read_text_weights_config(path: Path) -> Tuple[Dict[str, int], Dict[str, int]]:
     """
-    Reads a YAML config file for text weights.
+    Reads a text weights YAML config file with 'contains' and 'match' keys.
+
+    Args:
+        path (Path): The path to the YAML configuration file.
 
     Returns:
-        A tuple containing:
-        - A dictionary mapping lowercase phrases to their weights.
-        - A dictionary of special scores (e.g., {'on_empty': -50}).
+        A tuple containing two dictionaries:
+        - (contains_phrases: {phrase: weight})
+        - (match_phrases: {phrase: weight})
+
+    Raises:
+        FileNotFoundError: If the specified configuration file does not exist.
+        ValueError: If the configuration file is empty or malformed.
     """
     try:
         manifest = Manifest()
-        print(f"load text weights config {path}")
         config = manifest.load_config(
             path, text_weights_schema, root_node="text_weights", block_descriptor="description"
         )
     except FileNotFoundError:
-        log_msg(verbose, f"⚠️ Warning: Text weight config not found at '{path}', skipping.")
-        sys.exit(1)
-    except   Exception as e:
-        log_msg(True, f"  ⚠️ Warning: Could not read or parse config: '{path}':\n  {e}")
-        sys.exit(1)
+        # Re-raise the exception to be caught by the calling function.
+        # This makes the error fatal.
+        raise FileNotFoundError(f"Text weight config not found at '{path}'")
+    except Exception as e:
+        # Wrap other potential parsing errors in a ValueError for clarity.
+        raise ValueError(f"Could not read or parse config '{path}':\n  {e}")
 
-    # --- Extract both sections from the config ---
-    flattened_phrases: Dict[str, int] = {}
-    special_scores: Dict[str, int] = config.get("special_scores", {})
+    contains_phrases: Dict[str, int] = {}
+    match_phrases: Dict[str, int] = {}
 
-    if "text_weights" in config:
-        for tier in config.get("text_weights", []):
-            weight = tier.get("weight")
-            phrases = tier.get("phrases")
-            if weight is not None and phrases:
-                for phrase in phrases:
-                    if phrase:  # Ensure phrase is not null
-                        flattened_phrases[phrase.lower()] = weight
+    for tier in config.get("text_weights", []):
+        weight = tier.get("weight")
+        if weight is None:
+            continue
 
-    return flattened_phrases, special_scores
+        for phrase in tier.get("contains", []):
+            if phrase:
+                contains_phrases[phrase] = weight
 
+        for phrase in tier.get("match", []):
+            if phrase:
+                match_phrases[phrase] = weight
+
+    if not contains_phrases and not match_phrases:
+        # This should also be a fatal error, as an empty config is a mistake.
+        raise ValueError(f"No phrases defined in 'contains' or 'match' blocks in {path}")
+
+    return contains_phrases, match_phrases
 
 def log_msg(verbose: bool, msg: str) -> None:
-    if verbose: print(msg)
+    if verbose:
+        print(msg)
 
 
-# --- Updated schema to include the optional 'special_scores' section ---
+# The schema defining the structure of the YAML configuration file.
 text_weights_schema = {
-    "special_scores": {
-        "type": "dict", "required": False, "schema": {
-            "on_empty": {"type": "integer", "required": False}
-        }
-    }, "text_weights": {
-        "type": "list", "required": False,
-        # Make this optional in case a user ONLY wants special scores
+    "text_weights": {
+        "type": "list",
+        "required": True,
         "schema": {
-            "type": "dict", "schema": {
+            "type": "dict",
+            "schema": {
                 "weight": {"type": "integer", "required": True},
-                "description": {"type": "string", "required": True, "empty": False}, "phrases": {
-                    "type": "list", "required": True,
-                    "schema": {"type": "string", "empty": False, "nullable": False},
+                "description": {"type": "string", "required": True, "empty": False},
+                "contains": {
+                    "type": "list", "required": False,
+                    "schema": {"type": "string", "empty": False}
+                },
+                "match": {
+                    "type": "list", "required": False,
+                    "schema": {"type": "string", "empty": False}
                 },
             },
         },

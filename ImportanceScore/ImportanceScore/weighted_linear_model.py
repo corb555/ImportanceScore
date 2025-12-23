@@ -10,7 +10,8 @@ from sklearn.utils.validation import check_is_fitted
 MODE_FEATURE_VALUE = "value"
 MODE_BASE_MULTIPLIER = "base_multiplier"
 MODE_PRESENCE = "presence"
-VALID_MODES = {MODE_FEATURE_VALUE, MODE_BASE_MULTIPLIER, MODE_PRESENCE}
+MODE_ASIS = "asis"
+VALID_MODES = {MODE_FEATURE_VALUE, MODE_BASE_MULTIPLIER, MODE_PRESENCE, MODE_ASIS}
 
 
 class WeightedLinearModel(BaseEstimator, RegressorMixin):
@@ -29,19 +30,12 @@ class WeightedLinearModel(BaseEstimator, RegressorMixin):
             intercept: float = 0.0, max_contribution: Optional[float] = None, verbose: bool = True
     ):
         """Initializes the WeightedLinearModel."""
-        if not feature_coefficients:
-            raise ValueError(
-                "The 'feature_coefficients' parameter is required and cannot be empty."
-            )
-        if not isinstance(feature_coefficients, list):
-            raise TypeError("The 'feature_coefficients' parameter must be a list of dictionaries.")
-
         self.feature_coefficients = feature_coefficients
         self.base_score_column = base_score_column
         self.intercept = intercept
         self.max_contribution = max_contribution
         self.verbose = verbose
-        self._is_fitted = True
+        self._is_fitted = True # It's "fitted" by definition upon instantiation
 
     def predict(self, X: pd.DataFrame) -> np.ndarray:
         """Computes weighted scores for input samples."""
@@ -85,7 +79,7 @@ class WeightedLinearModel(BaseEstimator, RegressorMixin):
             print(f"➡️  Features used: {features_used}")
 
         if self.base_score_column and self.base_score_column not in X.columns:
-            raise ValueError(f"Missing required base_score_column '{self.base_score_column}'")
+            raise ValueError(f"Features CSV is missing required base_score_column '{self.base_score_column}' set in model config")
 
         # The `explanations_df` starts as a copy of ALL input features.
         explanations_df = X.copy()
@@ -96,12 +90,12 @@ class WeightedLinearModel(BaseEstimator, RegressorMixin):
                 if self.verbose:
                     print(f"  ⚠️ Warning: Column '{feature}' not found. Skipping.")
                 # Add the empty contrib column so the schema is consistent.
-                explanations_df[f"{feature}_contrib"] = 0
+                explanations_df[f"{feature}_X"] = 0
                 continue
 
             base_score = X.get(self.base_score_column, pd.Series(0.0, index=X.index))
             contribution = self._get_feature_contribution(base_score, X[feature], coefficient, mode)
-            explanations_df[f"{feature}_contrib"] = contribution
+            explanations_df[f"{feature}_X"] = contribution
             total_contribution += contribution
 
         explanations_df["total_contribution"] = total_contribution

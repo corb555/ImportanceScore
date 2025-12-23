@@ -1,10 +1,12 @@
 # train_model.py
 
 import argparse
+import os
 from pathlib import Path
 import sys
 from typing import List, Dict
 
+import joblib
 import numpy as np
 import pandas as pd
 
@@ -18,8 +20,8 @@ from YMLEditor.yaml_reader import ConfigLoader  # Using a generic YAML loader
 def train(
         category: str,
         model_name: str,
-        model_config: Dict,
-        class_config: Dict,
+        config: Dict,
+        wlm_config: Dict,
         file_paths: Dict[str, Path],
 ) -> (Dict, Dict):
     """
@@ -28,8 +30,8 @@ def train(
     Args:
         category: The category of the model (e.g., 'peaks', 'poi').
         model_name: Name of the model architecture to use (e.g., 'WLM', 'LGBMRegressor').
-        model_config: The parsed model configuration dictionary.
-        class_config: The parsed classification/weights configuration dictionary.
+        config: The parsed model configuration dictionary.
+        wlm_config: The parsed classification/weights configuration dictionary.
         file_paths: A dictionary of all required file paths.
 
     Returns:
@@ -38,7 +40,7 @@ def train(
         - A dictionary of adaptive thresholds for quality metrics.
     """
     model_type = get_model_type(model_name)
-    preprocessor = FeaturePreprocessor(model_config, category, model_name)
+    preprocessor = FeaturePreprocessor(config, category, model_name)
 
     if model_type == "rule_based":
         # Weighted Linear Model (WLM) requires a classification config for weights.
@@ -47,12 +49,12 @@ def train(
         labeled_mask = np.ones(len(df), dtype=bool)
         X, _, _ = preprocessor.transform(df, training=False)
 
-        model = get_model(model_name, config=model_config, weights=class_config)
+        model = get_model(model_name, config=config, weights=wlm_config)
         mdl = ImportanceModel(X, y, labeled_mask, model, model_name, original_df=df)
     else:
         # Scikit-learn Regressor or Classifier.
         print("➡️ Loading and merging features and targets...")
-        loader = DataLoader(model_config)
+        loader = DataLoader(config)
         df = loader.load_and_merge_data(
             file_paths["features_path"], file_paths["targets_path"]
         )
@@ -72,7 +74,7 @@ def train(
         warn_unused_one_hot_columns(X, labeled_mask, preprocessor.one_hot_column_names)
 
         print("➡️ Training supervised model...")
-        model = get_model(model_name, config=model_config)
+        model = get_model(model_name, config=config)
         mdl = ImportanceModel(X, y, labeled_mask, model, model_name, original_df=df)
 
     # Use the explicit output path for saving the model
@@ -164,8 +166,8 @@ def main():
     )
     parser.add_argument("--features", type=Path, required=True, help="Path to features CSV file.")
     parser.add_argument("--targets", type=Path, help="Path to targets CSV file (required for non-WLM models).")
-    parser.add_argument("--model-config", type=Path, required=True, help="Path to model config YAML.")
-    parser.add_argument("--class-config", type=Path, help="Path to classification config YAML (for WLM).")
+    parser.add_argument("--config", type=Path, required=True, help="Path to model config YAML.")
+    parser.add_argument("--wlm-config", type=Path, help="Path to WLM YAML config.")
     parser.add_argument("--output", type=Path, required=True, help="Path to save the trained model file.")
     parser.add_argument("--category", type=str, required=True, help="Category name (e.g., 'poi').")
     parser.add_argument("--log-level", type=int, default=4, help="Set log level.")
@@ -174,12 +176,12 @@ def main():
     file_paths = {
         "features_path": args.features,
         "targets_path": args.targets,
-        "model_config_path": args.model_config,
-        "class_config_path": args.class_config,
+        "model_config_path": args.config,
+        "wlm_config_path": args.wlm_config,
         "output_path": args.output,
     }
 
-    print("\n*️⃣ Score Training Configuration")
+    print("\n🔷Training Configuration")
     for name, path in file_paths.items():
         if path: # Only print paths that were provided
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -199,16 +201,31 @@ def main():
             raise ValueError("'model' key not found in model config.")
 
         class_config = {}
+
         if get_model_type(model_name) == "rule_based":
-            #  not needed by WLM, just touch target file
-            file_path = Path(file_paths["targets_path"])
-            file_path.touch()
-            if not file_paths["class_config_path"]:
-                raise ValueError("--class-config is required for WLM models.")
-            print(f"Loading WLM class config {file_paths["class_config_path"]}")
-            loader.schema = CLASSIFICATION_SCHEMA
-            class_config = loader.read(file_paths["class_config_path"])
-            print("WLM config loaded")
+            # ---  the "training" for WLM is simply to copy pre-configured weights into the model ---
+            print(f"➡️ Building rule-based model: {model_name}")
+            if not file_paths["wlm_config_path"]:
+                raise ValueError("--wlm-config is required for WLM models.")
+            file_paths["targets_path"].parent.mkdir(parents=True, exist_ok=True)
+            file_paths["targets_path"].touch()
+
+            print(f"   - Loading WLM weights from: {file_paths['wlm_config_path']}")
+            loader = ConfigLoader(CLASSIFICATION_SCHEMA)
+            class_config = loader.read(file_paths["wlm_config_path"])
+
+            # Instantiate the model directly from the configs
+            model = get_model(model_name, config=model_config, weights=class_config)
+
+            save_path = file_paths["output_path"]
+            print(f"   - Saving model")
+            os.makedirs(os.path.dirname(save_path), exist_ok=True)
+            joblib.dump(model, save_path)
+            print(f"✅ Model saved to {save_path}")
+
+            print("✅ WLM train complete.")
+            # We are done, exit.
+            sys.exit(0)
 
     except (FileNotFoundError, ValueError) as e:
         print(f"❌ Configuration Error: {e}")
@@ -216,7 +233,7 @@ def main():
 
     print(f"➡️ Training with model: {model_name}")
     if get_model_type(model_name) == "rule_based":
-        print("   (Rule-based model training validates data and saves the model.)")
+        print("   (WLM training just validates data)")
 
     all_results = {}
     result, thresholds = train(

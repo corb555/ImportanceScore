@@ -84,14 +84,23 @@ def apply_fillna(
 ) -> pd.DataFrame:
     """Validates and fills missing values based on the 'fillna' config block."""
     logger.info("➡️ Validating and filling NaNs...")
-    handled_nan = False
 
     for col, fill_value in config.items():
         if col in df.columns:
-            df[col] = df[col].fillna(fill_value)
-            log_fill_value = f"'{fill_value}'" if isinstance(fill_value, str) else fill_value
-            logger.info(f"  • Filled NaNs in '{col}' with: {log_fill_value}")
-            handled_nan = True
+            # 1. Check if the column actually has any NaN values to fill.
+            if df[col].isnull().any():
+                # 2. Count how many NaNs exist *before* filling.
+                nan_count = df[col].isnull().sum()
+
+                # 3. Perform the fillna operation.
+                df[col] = df[col].fillna(fill_value)
+
+                # 4. Log the detailed result.
+                log_fill_value = f"'{fill_value}'" if isinstance(fill_value, str) else fill_value
+                logger.info(f"  • Filled {nan_count} NaN row(s) in '{col}' with: {log_fill_value}")
+
+                # Mark that at least one operation was performed.
+                any_rows_filled = True
 
     unhandled_nan_columns = [
             col for col in df.columns
@@ -118,10 +127,7 @@ def apply_fillna(
 
         raise ValueError(error_message)
 
-    if handled_nan:
-        logger.info("  ✅ All missing values fixed.")
-    else:
-        logger.info("  ✅ No missing values found.")
+    logger.info("  ✅ All missing values fixed.")
 
     return df
 

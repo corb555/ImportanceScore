@@ -99,6 +99,7 @@ class DataLoader:
 # Schema for Model config
 MODEL_CONFIG_SCHEMA = {
     'config_type': {'type': 'string','required': True,'allowed': ["ModelConfig"] },
+    'anomaly_group_key': {'type': 'string', 'required': False},
     'model': {
         'type': 'string', 'required': True,
         'allowed': ['WLM', 'RFR', 'GBT', 'LOGR', 'SVM', 'SVR', 'LR']
@@ -172,24 +173,26 @@ MODEL_CONFIG_SCHEMA = {
     }
 }
 
+
+
 CLASSIFICATION_SCHEMA = {
-    'config_type': {'type': 'string','required': True,'allowed': ["ClassificationConfig"] },
-    'tiers': {
-        'type': 'dict', 'valuesrules': {
-            'type': 'dict', 'schema': {
-                'separation': {'type': 'number', 'required': False},
-                'above_pctl': {'type': 'number', 'min': 0, 'max': 100, 'required': False},
-                'style_weight': {'type': 'string', 'required': False},
-            }
-        }
-    },
+    'config_type': {'type': 'string','required': True,'allowed': ["Classification"] },
+    'keys': {'type': 'dict', 'required': True},
+    'output_tag': {'type': 'string', 'required': True},
     'score_key': {'type': 'string', 'required': True},
     'style': {'type': 'string', 'required': False},
     'features': {'type': 'list', 'required': True},
+    'require_name': {
+        'type': 'boolean',
+        'required': False, # It's an optional setting
+        'default': True    # A sensible default: usually we want named features
+    },
+
     'debug_ids': {
         'type': 'list', 'schema': {'type': 'integer'},  # assuming node_row IDs are integers
         'required': False,
     },
+
     'enrichment': {
         'type': 'list',
         'required': False,
@@ -205,6 +208,4 @@ CLASSIFICATION_SCHEMA = {
             }
         }
     },
-    'keys': {'type': 'dict', 'required': True},
-    'output_tag': {'type': 'string', 'required': True},
 }

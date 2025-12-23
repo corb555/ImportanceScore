@@ -75,9 +75,9 @@ class ImportanceModel:
             error_df["predicted"] = y_pred.round(2)
             error_df["error"] = (y_test - y_pred).abs().round(2)
 
-            # Restore node_id and item_name using the original DataFrame if available
+            # Restore osm_id and item_name using the original DataFrame if available
             if self.original_df is not None:
-                meta_cols = ["node_id", "item_name"]
+                meta_cols = ["osm_id", "item_name"]
                 meta_df = self.original_df.loc[X_test.index, meta_cols]
                 error_df = pd.concat(
                     [meta_df.reset_index(drop=True), error_df.reset_index(drop=True)], axis=1
@@ -100,8 +100,8 @@ class ImportanceModel:
                 print(f"  {name:<20} {score:.3f}")
             print()
 
-            if display_plots:
-                self._plot_feature_importance(True, "logs/importance.png")
+            #if display_plots:
+            #    self._plot_feature_importance(True, "logs/importance.png")
 
         if save_path:
             os.makedirs(os.path.dirname(save_path), exist_ok=True)
