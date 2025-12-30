@@ -1,0 +1,30 @@
+config_type: "GeoTierSeparation"
+
+
+tiers:
+  - tier_id:  120
+    separation: 8
+  - tier_id:  110
+    separation: 16
+  - tier_id:  100
+    separation: 32
+  - tier_id:  90
+    separation: 64
+  - tier_id:  80
+    separation: 125
+  - tier_id:  70
+    separation: 250
+  - tier_id:  60
+    separation: 500
+  - tier_id:  50
+    separation: 1000
+  - tier_id:  40
+    separation: 2000
+  - tier_id:  30
+    separation: 4000
+  - tier_id:  20
+    separation: 8000
+  - tier_id:  10
+    separation: 16000
+  - tier_id:   0
+    separation: 32000

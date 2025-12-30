@@ -1,29 +1,31 @@
 
-### **Data Preparation for ImportanceScore**
+# Model Config File
 
-This document provides a step-by-step guide on how to use the provided data transformation tools 
-to clean and prepare your dataset for use with the `ImportanceScore` modeling suite.
+The Model config file is used by the Weighted Linear Model and the RFR model to define parameters for cleaning data and
+general parameters for the model.  Specific model tuning parameters are in the features section of the
+classification config file.
 
-A well-prepared dataset is the single most important 
-factor in generating a meaningful and accurate importance score.
+It provides two types of configuration info:
 
----
+### 1. General Parameters
+*   **model:** `[RFR, WLM]` (Specifies which model to run)
+*   **regressor_target:** `base_score`
+*   **base_score_column:** `length` (Specifies the column for base score)
+*   **id_column:** `osm_id` (Specifies the ID column)
+*   **name_column:** `item_name` (Specifies the Name column)
 
-### **The Goal: From Raw Data to Model-Ready Features**
+### 2. Data Preparation Parameters
 
-Our goal is to transform a raw, messy dataset into a clean, numeric, and well-behaved set of 
-features that our machine learning model can understand. The main tool for this is the 
-`FeaturePreprocessor`, which is configured in your `_model.yml` file.
+The main tool for data preparation is the `FeaturePreprocessor`, which is configured in your `_model.yml` file.
 
-The `FeaturePreprocessor` orchestrates a series of transformation "strategies." You can enable 
-and configure these strategies in your `_model.yml` to build a custom cleaning pipeline 
-perfectly suited for your data.
+The `FeaturePreprocessor` orchestrates a series of transformation "strategies." You can enable and configure these 
+strategies in your `_model.yml` to build a custom cleaning pipeline perfectly suited for your data.
 
 Here are the key strategies, why they are important, and how to use them.
 
 ---
 
-### **1. Handling Missing Data (`fillna`)**
+## 1. Handling Missing Data (`fillna`)
 
 *   **Why it's important:** Machine learning models cannot handle missing values (`NaN`, `null`). A single missing value in a row will cause the prediction for that feature to fail. The `fillna` strategy is your first and most critical line of defense.
 *   **How it works:** The `fillna` block in your config file allows you to specify a sensible default value for any column that might have missing data.
@@ -43,7 +45,7 @@ fillna:
 
 ---
 
-### **2. Creating Features from Text (`text_weight_scoring`)**
+## 2. Creating Features from Text (`text_weight_scoring`)
 
 *   **Why it's important:** Often, the most valuable information is hidden inside free-text columns like `name` or `description`. This strategy allows you to "read" that text and convert it into a powerful numeric feature by looking for specific keywords and phrases.
 *   **How it works:** You create a separate `_text_weights.yml` file where you assign positive (or negative) scores to specific words. For example, in a `name` column, "National Park" is a much stronger indicator of importance than "Picnic Area."
@@ -87,7 +89,7 @@ special_scores:
 
 ---
 
-### **3. Converting Categories to Numbers (`one_hot_encoding`)**
+## 3. Converting Categories to Numbers (`one_hot_encoding`)
 
 *   **Why it's important:** Models understand numbers, not text categories like `fee: "yes"` vs. `fee: "no"`. One-hot encoding is the standard way to convert these text categories into a numeric format the model can use.
 *   **How it works:** It takes a single categorical column (e.g., `fee`) and creates multiple new "dummy" columns, one for each possible category (e.g., `fee_yes`, `fee_no`). A feature will have a `1` in the column corresponding to its category and a `0` in the others.
@@ -105,15 +107,13 @@ one_hot_encoding:
 
 ---
 
-### **4. Clipping Outliers and Enforcing Range Limits (`clip_outliers`)**
+## 4. Clipping Outliers and Enforcing Range Limits (`clip_outliers`)
 
 *   **Why it's important:** Real-world data is often noisy. A single extreme or invalid value in your data (an "outlier") can have a disproportionately large effect on the model, skewing the results. Clipping is the process of enforcing a "sensible" range on your numeric features, which improves model stability and reliability.
-
 *   **How it works:** For any numeric column, you can define a clipping strategy. Any value found outside the defined valid range will be "clipped," meaning it will be replaced by the boundary value (the min or max).
-
 *   **How to use it:** In your `_model.yml`, add a `clip_outliers` section and specify a method for each column you want to clean. There are two primary methods:
 
-#### **Method 1: `threshold` (Manually Enforcing Hard Limits)**
+### Method 1: `threshold` (Manually Enforcing Hard Limits)
 
 This is the method you should use when you know the absolute valid range for a feature. It's perfect for clipping all values to a specified amount.
 
@@ -125,15 +125,15 @@ This is the method you should use when you know the absolute valid range for a f
 # In your <category>_model.yml
 
 clip_outliers:
-  # For the 'elevation' column, enforce a hard range.
-  # A value of -50 will become 0. A value of 9999 will become 5000.
-  elevation:
-    method: "threshold"
-    min: 0
-    max: 5000
+  tag_count:
+    method: threshold
+    max: 20
+  article_length:
+    method: threshold
+    max: 35000  
 ```
 
-#### **Method 2: `IQR` (Automatically Detecting Statistical Outliers)**
+### Method 2: `IQR` (Automatically Detecting Statistical Outliers)
 
 This method is best when you don't know the absolute hard limits, but you want to trim the statistical extremities of the data's distribution.
 
@@ -154,15 +154,13 @@ clip_outliers:
 
 ---
 
-### **5. Scaling and Normalization (`scaler`)**
+## 5. Scaling and Normalization (`scaler`)
 
 *   **Why it's important:** Machine learning models are sensitive to the scale of the input features. If an `elevation` feature ranges from 0 to 5000, and a `name_score` feature ranges from 0 to 200, the model may incorrectly assume that `elevation` is thousands of times more "important" simply because its numbers are bigger. Scaling transforms all numeric features to a similar, common range, ensuring the model can judge them fairly based on their predictive power, not their arbitrary scale. **This is a critical step for almost all models.**
-
 *   **How it works:** You choose a scaling strategy for each numeric column. The scaler learns the distribution of your data and applies the appropriate mathematical transformation.
-
 *   **How to use it:** In your `_model.yml`, add a `scaler` section. You can specify a different method for each numeric column.
 
-#### **Common Scaling Strategies and When to Use Them:**
+### Common Scaling Strategies and When to Use Them:
 
 *   **`minmax` (Normalization):**
     *   **What it does:** Rescales every feature to a fixed range, usually `[0, 1]`. The lowest value becomes 0, the highest becomes 1, and everything else is scaled linearly in between.
@@ -189,4 +187,3 @@ scaler:
   
   # 'some_other_feature' looks like a normal bell curve, so 'standard' is perfect.
   some_other_feature: "standard"
-```

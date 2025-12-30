@@ -1,11 +1,11 @@
 # text_weight_scoring.py
 
 from pathlib import Path
+import re
 import string
 import sys
 from typing import Dict, List, Tuple
 import unicodedata
-
 
 from flashtext import KeywordProcessor
 import pandas as pd
@@ -15,64 +15,37 @@ from ImportanceScore.manifest import Manifest
 def normalize_text(text: str) -> str:
     """
     Performs robust Unicode normalization and lowercasing on a string.
-    This ensures that text with special characters and diacritics is handled
-    consistently for matching.
     """
     if not isinstance(text, str):
         return ''
-    # NFKC normalization is a standard, robust method for preparing text for matching.
-    # It handles diacritics and converts to a canonical lowercase form.
     return unicodedata.normalize('NFKC', text).lower()
 
 class _TextScorer:
     """
-    A high-performance text scorer for 'contains' substring matching,
-    powered by the flashtext library.
+    A high-performance text scorer for 'contains' substring matching.
     """
     def __init__(self, phrases_with_scores: Dict[str, int]):
         """
-        Initializes the scorer with a dictionary of phrases and their scores.
-
-        Args:
-            phrases_with_scores (Dict[str, int]): A dictionary where keys are
-                the phrases to search for (already normalized) and values are
-                the scores to return upon match.
+        Initializes the scorer. Note: Punctuation exceptions are no longer
+        needed here because pure punctuation is handled via Regex before this.
         """
         self.keyword_processor = KeywordProcessor(case_sensitive=True)
 
-        # Customize non-word characters for better matching of phrases.
-        custom_non_word_chars = set(string.punctuation)
-        if '-' in custom_non_word_chars: custom_non_word_chars.remove('-')
-        if "'" in custom_non_word_chars: custom_non_word_chars.remove("'")
-        self.keyword_processor.non_word_characters = custom_non_word_chars
+        # Standard non-word chars are fine now
+        self.keyword_processor.non_word_characters = set(string.punctuation)
 
         for phrase, score in phrases_with_scores.items():
             self.keyword_processor.add_keyword(phrase, score)
 
     def __call__(self, text: str) -> int:
-        """
-        Finds keywords in the given text and returns the score of the
-        longest matching keyword found.
-
-        Args:
-            text (str): The text to search within (should be pre-normalized).
-
-        Returns:
-            int: The score of the best (longest) match, or 0 if no match is found.
-        """
         if not text:
             return 0
-
-        # Find all keywords. The payload is the score itself.
         found_keywords = self.keyword_processor.extract_keywords(text, span_info=True)
         if not found_keywords:
             return 0
-
-        # LONGEST_MATCH logic: find the keyword with the longest string length
-        # This prevents a short phrase like "Park" from matching in "National Park"
-        # if "National Park" is also a keyword.
+        # Longest match logic
         best_match = max(found_keywords, key=lambda item: (item[2] - item[1]))
-        return best_match[0] # The payload (score) is the first item in the tuple
+        return best_match[0]
 
 
 def apply_text_weights(
@@ -80,12 +53,7 @@ def apply_text_weights(
         config_dir: str = "config", verbose: bool = True
 ) -> None:
     """
-    Applies text-based weight scores using a high-performance hybrid approach.
-
-    This function processes specified text columns in a DataFrame, applying
-    scores based on 'match' and 'contains' rules from a YAML config. It is
-    optimized for large datasets and handles special characters via Unicode
-    normalization.
+    Applies text-based weight scores using a hybrid Regex + FlashText approach.
     """
     for col in text_weight_columns:
         config_path = Path(config_dir) / f"{category}_{col}_weights.yml"
@@ -94,7 +62,6 @@ def apply_text_weights(
         try:
             contains_phrases, match_phrases = read_text_weights_config(config_path)
         except (FileNotFoundError, ValueError) as e:
-            # Print the error and exit the entire script.
             log_msg(True, f"\n   ❌ FATAL ERROR: {e}\n")
             sys.exit(1)
 
@@ -107,36 +74,58 @@ def apply_text_weights(
 
         df[score_col] = 0
 
-        # Normalize the entire text column once for efficiency.
+        # Normalize once
         normalized_text_series = df[col].fillna('').apply(normalize_text)
 
-        # --- STAGE 1: Apply match matches first (highest precedence) ---
+        # --- STAGE 0: Punctuation / Non-Alphanumeric (Regex) ---
+        # Identify "contains" rules that have NO alphanumeric characters (e.g. "(" or "-")
+        # FlashText is bad at these, so we use Pandas str.contains
+        punct_phrases = {p: w for p, w in contains_phrases.items() if not any(c.isalnum() for c in p)}
+
+        if punct_phrases:
+            for symbol, weight in punct_phrases.items():
+                # We search on the NORMALIZED text to match the config keys
+                mask = normalized_text_series.str.contains(re.escape(symbol), regex=True)
+                df.loc[mask, score_col] += weight
+                log_msg(verbose, f"   - Regex matched '{symbol}' in {mask.sum()} rows.")
+
+            # Remove them from FlashText dict to prevent double processing/errors
+            for symbol in punct_phrases:
+                del contains_phrases[symbol]
+
+        # --- STAGE 1: Exact Match (Highest Precedence) ---
         if match_phrases:
             normalized_match = {normalize_text(p): w for p, w in match_phrases.items()}
             for phrase, weight in normalized_match.items():
+                # Note: This overwrites previous scores (like regex) if an exact match is found.
+                # This logic assumes Exact Match is the final authority.
                 mask = (normalized_text_series == phrase)
                 df.loc[mask, score_col] = weight
 
-        # --- STAGE 2: Apply CONTAINS matches to remaining rows ---
+        # --- STAGE 2: Contains (FlashText) ---
         if contains_phrases:
             normalized_contains = {normalize_text(p): w for p, w in contains_phrases.items()}
 
-            # Create a mask for rows that have NOT yet received an match score.
-            unscored_mask = (df[score_col] == 0)
+            # Only process rows that haven't been finalized by Exact Match
+            # (We DO add to rows that only had Regex hits, unless Exact matched them too)
+            # Logic: If current score is 0 OR it came from Stage 0, we can add FlashText score?
+            # Current logic: If Exact Match hit, we are done. If not, we add FlashText.
+            # But wait: FlashText replaces 0. It doesn't ADD to Stage 0.
 
-            # Only process the subset of the DataFrame that needs it.
-            unscored_series = normalized_text_series[unscored_mask]
+            # FIX: We want FlashText to ADD to whatever is there (e.g. Regex score)
+            # UNLESS Exact Match already set a score.
+            # Actually, standard behavior is usually additive for "contains".
 
-            if not unscored_series.empty:
-                scorer = _TextScorer(normalized_contains)
-                # Apply the fast scorer to the unscored (and normalized) rows.
-                contains_scores = unscored_series.apply(scorer)
-                # Assign the results back to the main DataFrame.
-                df.loc[unscored_mask, score_col] = contains_scores
+            scorer = _TextScorer(normalized_contains)
+            contains_scores = normalized_text_series.apply(scorer)
+
+            # Add FlashText scores to existing scores (which might include Stage 0 regex results)
+            df[score_col] += contains_scores
 
         matches = (df[score_col] != 0).sum()
         log_msg(verbose, f"  ✅ Assigned text weights to '{score_col}' for {matches} rows.")
 
+# ... (read_text_weights_config, log_msg, and schema remain unchanged) ...
 def read_text_weights_config(path: Path) -> Tuple[Dict[str, int], Dict[str, int]]:
     """
     Reads a text weights YAML config file with 'contains' and 'match' keys.

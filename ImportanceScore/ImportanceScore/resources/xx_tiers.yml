@@ -1,0 +1,38 @@
+config_type: "GeoTierConfig"
+
+id_column: osm_id
+score_column: score
+classification: percentile
+output_tier_column: rank
+output_raw_tier_column: "raw_tier"
+default_tier_id: 120
+approximate_distance: false
+ignore_scores_below: 0.0001
+
+tiers:
+  - tier_id:  120
+    minimum: 1
+  - tier_id:  110
+    minimum: 10
+  - tier_id:  100
+    minimum: 20
+  - tier_id:  90
+    minimum: 30
+  - tier_id:  80
+    minimum: 40
+  - tier_id:  70
+    minimum: 50
+  - tier_id:  60
+    minimum: 60
+  - tier_id:   50
+    minimum: 70
+  - tier_id: 40
+    minimum: 80
+  - tier_id:   30
+    minimum: 90
+  - tier_id:  20
+    minimum: 94
+  - tier_id: 10
+    minimum: 99
+  - tier_id:  1
+    minimum: 99.97

@@ -4,10 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ImportanceScore"
-version= "1.1"
+version= "1.1.2"
 description = "A tool for creating heuristic and ML-based importance scores."
 authors = [{ name = "corb" }]
-readme = "readme.md"
+readme = "docs/readme.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.9"
 
@@ -52,7 +52,5 @@ viz = ["matplotlib~=3.8"]
 explain = ["shap~=0.45"]
 dev = ["pytest", "pytest-mock"]
 
-# --- package structure.
-[tool.setuptools.packages.find]
-where = ["ImportanceScore"]
-exclude = ["tests*"]
+[tool.setuptools.package-data]
+"ImportanceScore" = ["resources/*.yml"]

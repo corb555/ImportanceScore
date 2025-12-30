@@ -1,0 +1,14 @@
+
+# db_config.yml
+#
+# Connection details for the PostGIS database.
+
+config_type: "Database"
+
+
+connection:
+  host: "localhost"
+  port: 5432
+  dbname: "gis"
+  user: ""      
+  password: ""   
