@@ -52,8 +52,9 @@ class Manifest:
         except Exception as e:
             # Catch errors specifically from joblib.load and provide a rich message.
             msg = (f"\n   ❌ Error: Failed to load the model artifact from '{model_path}'.\n"
-            f"      The file may be corrupted or was created with an incompatible library version.\n"
-            f"      Underlying error: {e}")
+                   f"      The file may be corrupted or was created with an incompatible library "
+                   f"version.\n"
+                   f"      Underlying error: {e}")
             raise ValueError(msg)
         return job
 

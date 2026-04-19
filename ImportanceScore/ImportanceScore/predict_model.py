@@ -23,13 +23,12 @@ from typing import Dict, Any, Optional
 import pandas as pd
 from sklearn.ensemble import IsolationForest
 from sklearn.preprocessing import MinMaxScaler
+from YMLEditor.yaml_reader import ConfigLoader  # Using a generic YAML loader
 
-from ImportanceScore.data_loader import MODEL_CONFIG_SCHEMA, CLASSIFICATION_SCHEMA
+from ImportanceScore.data_loader import MODEL_CONFIG_SCHEMA
 from ImportanceScore.features import FeaturePreprocessor
 from ImportanceScore.manifest import Manifest
 from ImportanceScore.weighted_linear_model import WeightedLinearModel
-from YMLEditor.yaml_reader import ConfigLoader  # Using a generic YAML loader
-
 
 # A soft dependency on SHAP is used for model explainability.
 try:
@@ -87,7 +86,6 @@ class ModelPredictor:
         self.preprocessor = FeaturePreprocessor(
             self.preprocessing_config, self.category, self.model_name
         )
-
 
     def run_predictions(self, features_path: Path) -> None:
         """Loads data, preprocesses features, and generates raw model scores.
@@ -153,8 +151,6 @@ class ModelPredictor:
         Args:
             explain_output_path (Path): The path to save the explanation CSV file.
         """
-        print("➡️ Generating feature contribution report...")
-
         if self.explanation_df is not None:
             self._explain_with_native_method(explain_output_path)
         elif hasattr(self.model, "shap_values"):
@@ -189,16 +185,22 @@ class ModelPredictor:
             print("   - No significant anomalies found.")
             return
 
-        print(f"   - Found {len(anomaly_indices)} potential anomalies. Now calculating deviation scores...")
+        print(
+            f"   - Found {len(anomaly_indices)} potential anomalies. Now calculating deviation "
+            f"scores..."
+            )
 
         # --- Calculate Z-Scores for Explanation ---
         # Combine original and preprocessed data for calculations.
-        combined_df_with_duplicates = pd.concat([self.original_features_df, self.preprocessed_features_df], axis=1)
+        combined_df_with_duplicates = pd.concat(
+            [self.original_features_df, self.preprocessed_features_df], axis=1
+            )
 
         # Use .loc to select unique columns, keeping the LAST occurrence
         # of any duplicates. Add .copy() to create a new, independent DataFrame
         # and prevent the SettingWithCopyWarning.
-        combined_df = combined_df_with_duplicates.loc[:, ~combined_df_with_duplicates.columns.duplicated(keep='last')].copy()
+        combined_df = combined_df_with_duplicates.loc[:,
+                      ~combined_df_with_duplicates.columns.duplicated(keep='last')].copy()
 
         zscore_cols = []
 
@@ -212,18 +214,32 @@ class ModelPredictor:
                 group_mean = combined_df.groupby(grouping_key)[col].transform('mean')
                 group_std = combined_df.groupby(grouping_key)[col].transform('std')
                 # This assignment is now safe because combined_df is explicitly a copy.
-                combined_df[zscore_col_name] = (combined_df[col] - group_mean) / group_std.replace(0, 1)
+                combined_df[zscore_col_name] = (combined_df[col] - group_mean) / group_std.replace(
+                    0, 1
+                    )
                 zscore_cols.append(zscore_col_name)
         else:
             # Provide a specific, actionable error message.
             print("\n  ⚠️  - WARNING: Cannot generate anomaly deviation scores. ")
             if not grouping_key:
-                print("      - Reason: The 'anomaly_group_key' is not defined in your model's .yml config file.")
-                print("      - To Fix: Add 'anomaly_group_key: <column_name>' to your config.  This column should include a way to group items (e.g. sub_category)")
-            else: # The key was defined, but the column doesn't exist.
-                print(f"      - Reason: The specified grouping key '{grouping_key}' was not found as a column in the input data.")
+                print(
+                    "      - Reason: The 'anomaly_group_key' is not defined in your model's .yml "
+                    "config file."
+                    )
+                print(
+                    "      - To Fix: Add 'anomaly_group_key: <column_name>' to your config.  This "
+                    "column should include a way to group items (e.g. sub_category)"
+                    )
+            else:  # The key was defined, but the column doesn't exist.
+                print(
+                    f"      - Reason: The specified grouping key '{grouping_key}' was not found "
+                    f"as a column in the input data."
+                    )
                 print(f"      - Available columns are: {list(self.original_features_df.columns)}")
-                print(f"      - To Fix: Check for a typo or ensure the column '{grouping_key}' is present in your features CSV.")
+                print(
+                    f"      - To Fix: Check for a typo or ensure the column '{grouping_key}' is "
+                    f"present in your features CSV."
+                    )
             print()
 
         # 1. Select the anomalous rows from the original data.
@@ -237,10 +253,8 @@ class ModelPredictor:
 
             # Create a list of the DataFrames to concatenate side-by-side.
             # Resetting the index on both ensures a clean, unambiguous alignment.
-            frames_to_concat = [
-                anomaly_base_df.reset_index(drop=True),
-                anomaly_zscores_df.reset_index(drop=True)
-            ]
+            frames_to_concat = [anomaly_base_df.reset_index(drop=True),
+                anomaly_zscores_df.reset_index(drop=True)]
             final_anomaly_df = pd.concat(frames_to_concat, axis=1)
         else:
             # If no z-scores were calculated, the final report is just the base data.
@@ -252,7 +266,6 @@ class ModelPredictor:
 
     def _explain_with_native_method(self, output_path: Path) -> None:
         """Generates explanations for models with a built-in method (e.g., WLM)."""
-        print(f"   - Generating built-in contributions for '{self.model_name}'...")
 
         # Use the pre-computed explanation DataFrame to avoid re-running the model.
         explanation_df = self.explanation_df
@@ -266,9 +279,8 @@ class ModelPredictor:
         item_name_key = self.preprocessing_config.get("item_name_key", "item_name")
         metadata_cols = [join_key, item_name_key]
 
-        valid_metadata_cols = [
-            col for col in metadata_cols if col in self.original_features_df.columns
-        ]
+        valid_metadata_cols = [col for col in metadata_cols if
+            col in self.original_features_df.columns]
 
         # Identify all columns that represent a feature's contribution.
         # This includes the individual feature scores (ending in '_X') and the final score.
@@ -311,7 +323,8 @@ class ModelPredictor:
             max_s = scaling_config['max']
 
             print(
-                f"   - Scaling scores to the relative range [{min_s}, {max_s}] per 'scaling' config."
+                f"   - Scaling scores to the relative range [{min_s}, {max_s}] per 'scaling' "
+                f"config."
             )
 
             # --- Complex Logic: Handle scaling edge case ---
@@ -337,13 +350,24 @@ class ModelPredictor:
 def main() -> None:
     """Orchestration layer: Handles I/O, config, and calls the main pipeline."""
     parser = argparse.ArgumentParser(description="Predict with a trained importance model.")
-    parser.add_argument("--model", type=Path, required=True, help="Path to the trained model artifact (.joblib).")
-    parser.add_argument("--features", type=Path, required=True, help="Path to the input features CSV file.")
-    parser.add_argument("--config", type=Path, required=True, help="Path to the model configuration YAML file.")
-    parser.add_argument("--output", type=Path, required=True, help="Path for the output scores CSV file.")
+    parser.add_argument(
+        "--model", type=Path, required=True, help="Path to the trained model artifact (.joblib)."
+        )
+    parser.add_argument(
+        "--features", type=Path, required=True, help="Path to the input features CSV file."
+        )
+    parser.add_argument(
+        "--config", type=Path, required=True, help="Path to the model configuration YAML file."
+        )
+    parser.add_argument(
+        "--output", type=Path, required=True, help="Path for the output scores CSV file."
+        )
     parser.add_argument("--category", type=str, required=True, help="Category name (e.g., 'poi').")
-    parser.add_argument("--explain", action="store_true", help="Generate a feature contribution report.")
-    #parser.add_argument("--show-anomalies", action="store_true", help="Generate a report of data anomalies.")
+    parser.add_argument(
+        "--explain", action="store_true", help="Generate a feature contribution report."
+        )
+    # parser.add_argument("--show-anomalies", action="store_true", help="Generate a report of
+    # data anomalies.")
 
     parser.add_argument("--log-level", type=int, default=4, help="Set log level.")
     args = parser.parse_args()
@@ -354,19 +378,16 @@ def main() -> None:
         # Create a path like '.../my_output_explain.csv' from '.../my_output.csv'
         explain_path = out_p.with_name(f"{out_p.stem}_explain{out_p.suffix}")
 
-    #anomaly_path = None
-    #if args.show_anomalies:
+    # anomaly_path = None
+    # if args.show_anomalies:
     #    out_p = args.output
-        # Create a path like '.../my_output_anomalies.csv'
+    # Create a path like '.../my_output_anomalies.csv'
     #    anomaly_path = out_p.with_name(f"{out_p.stem}_anomalies{out_p.suffix}")
 
     file_paths = {
-        "model_path": args.model,
-        "features_path": args.features,
-        "config_path": args.config,
-        "output_path": args.output,
-        "explain_path": explain_path,
-  #      "anomaly_path": anomaly_path,
+        "model_path": args.model, "features_path": args.features, "config_path": args.config,
+        "output_path": args.output, "explain_path": explain_path,
+        #      "anomaly_path": anomaly_path,
     }
 
     # --- STAGE 1: Load Artifacts and Live Configuration ---
@@ -379,7 +400,7 @@ def main() -> None:
         loader = ConfigLoader(MODEL_CONFIG_SCHEMA)
         live_config = loader.read(file_paths["config_path"])
 
-        manifest = Manifest() # Used for loading artifacts
+        manifest = Manifest()  # Used for loading artifacts
         model = manifest.load_joblib(file_paths["model_path"])
 
     except (FileNotFoundError, ValueError) as e:

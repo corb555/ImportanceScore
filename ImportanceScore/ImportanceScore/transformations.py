@@ -43,14 +43,13 @@ def apply_feature_interactions(
             num_created = df[output_col].sum()
             logger.info(
                 f"  • Created feature '{output_col}' from {input_cols} for {num_created} rows."
-                )
+            )
     return df
-
 
 
 def apply_one_hot_encoding(
         df: pd.DataFrame, config: Dict[str, Any], logger: logging.Logger
-) -> Tuple[pd.DataFrame, List[str]]: # <-- CHANGE 1: Update return signature
+) -> Tuple[pd.DataFrame, List[str]]:  # <-- CHANGE 1: Update return signature
     """
     Performs one-hot encoding and returns the transformed DataFrame and the
     names of the newly created dummy columns.
@@ -58,19 +57,19 @@ def apply_one_hot_encoding(
     one_hot_columns = config.get("columns", [])
     if not one_hot_columns:
         logger.info("➡️ No one-hot encoding.")
-        return df, [] # Return an empty list
+        return df, []  # Return an empty list
 
     logger.info(f"➡️ One hot encoding columns: {one_hot_columns}")
 
-    new_dummy_columns = [] # <-- CHANGE 2: Create a list to track new columns
-    original_df = df.copy() # Keep a copy before dropping columns
+    new_dummy_columns = []  # <-- CHANGE 2: Create a list to track new columns
+    original_df = df.copy()  # Keep a copy before dropping columns
 
     for col in one_hot_columns:
         if col not in df.columns:
             raise ValueError(f"Column '{col}' for one-hot encoding not found in DataFrame.")
 
         dummies = pd.get_dummies(df[col], prefix=col, dtype=int)
-        new_dummy_columns.extend(dummies.columns.tolist()) # Add new names to the list
+        new_dummy_columns.extend(dummies.columns.tolist())  # Add new names to the list
         df = pd.concat([df, dummies], axis=1)
         logger.info(f"  • Encoded '{col}' into {len(dummies.columns)} new columns.")
 
@@ -102,27 +101,25 @@ def apply_fillna(
                 # Mark that at least one operation was performed.
                 any_rows_filled = True
 
-    unhandled_nan_columns = [
-            col for col in df.columns
-            if col not in suppress_warnings_for and df[col].isnull().any()
-        ]
+    unhandled_nan_columns = [col for col in df.columns if
+        col not in suppress_warnings_for and df[col].isnull().any()]
 
     if unhandled_nan_columns:
         # Create a detailed, multi-line error message that is a mini-guide.
         error_message = (
-            f"After running fill Nans, there is still missing data in column(s): {unhandled_nan_columns}.\n\n"
+            f"After running fill Nans, there is still missing data in column(s): "
+            f"{unhandled_nan_columns}.\n\n"
             f"      To fix this, edit the configuration file\n\n"
             f"      Add the above column(s) and a default value to the 'fillna' section.\n"
             f"      For example:\n\n"
-            f"      fillna:\n"
-        )
+            f"      fillna:\n")
         # Dynamically create the example snippet based on the missing columns.
         for col in unhandled_nan_columns:
             # Check if the column is likely text to suggest a smart default.
             if 'name' in col or 'text' in col:
-                default_suggestion = '""' # Suggest empty string for text
+                default_suggestion = '""'  # Suggest empty string for text
             else:
-                default_suggestion = 0 # Suggest 0 for numbers
+                default_suggestion = 0  # Suggest 0 for numbers
             error_message += f"        {col}: {default_suggestion}\n"
 
         raise ValueError(error_message)
@@ -140,7 +137,6 @@ def apply_text_weight_scoring(
     if not text_weight_cols:
         return df
 
-    logger.info("➡️ Applying text weights:")
     # Pass logger if the downstream function supports it, otherwise pass verbose=True
     apply_text_weights(df, text_weight_cols, category, "config")
     return df

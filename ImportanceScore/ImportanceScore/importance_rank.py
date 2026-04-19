@@ -1,26 +1,30 @@
 # importance_rank.py
+from __future__ import annotations
+
+from typing import Optional
+
 import argparse
-from ImportanceScore import resources as pkg_resources
 from pathlib import Path
 import shutil
 import sys
-from typing import List
 
 from cerberus import Validator
+from LiteBuild.build_workers import BuildWorker
+from LiteBuild.lite_build_controller import LiteBuildController
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QTextCursor, QCloseEvent, QFont, QShortcut, QKeySequence
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QLabel, QLineEdit, QVBoxLayout,
                                QPushButton, QMessageBox, QTextEdit, QHBoxLayout, QTabWidget,
-                               QPlainTextEdit, QSplitter)
+                               QSplitter)
 import yaml
 from YMLEditor.yaml_reader import ConfigLoader
 
-from LiteBuild.build_workers import BuildWorker
-from LiteBuild.lite_build_controller import LiteBuildController
-from csv_table import CsvTable
-from custom_editor import PygmentsHighlighter
+from custom_editor import YamlEditor
 from importance_schema import (CLASSIFICATION_SCHEMA, MODEL_CONFIG_SCHEMA, GEOTIER_CONFIG_SCHEMA,
                                TEXT_WEIGHTS_SCHEMA)
+from ImportanceScore.dataframe_widget import DataFrameWidget
+from ImportanceScore.find_regions_categories import find_regions_and_categories
+
 
 # =============================================================================
 #  MAIN APPLICATION WINDOW
@@ -28,24 +32,27 @@ from importance_schema import (CLASSIFICATION_SCHEMA, MODEL_CONFIG_SCHEMA, GEOTI
 class ImportanceRank(QMainWindow):
     def __init__(self, config_name="default", text_score_suffixes=None):
         super().__init__()
+        self.build_dir_name="build"
+        self.interim_dir_name="interim"
         # 1. Resolve LiteBuild Config File Path
         # If the user passed a path, use it.
-        # If they passed "default", extract the LiteBuild Config resource to a temp file or user dir.
+        # If they passed "default", extract the LiteBuild Config resource to a temp file or user
+        # dir.
         if config_name == "default":
             self.config_name = self._ensure_default_config_exists()
         else:
             self.config_name = config_name
 
-        self.setWindowTitle(f"Importance Ranking Editor: {self.config_name}")
+        self.setWindowTitle(f"Importance Ranking - {self.config_name}")
         self.controller = LiteBuildController(self.config_name)
 
         # Build config_files_meta dynamically
         self.config_files_meta = [
             {"suffix": "classification", "schema": CLASSIFICATION_SCHEMA, "mandatory": True},
             {"suffix": "model", "schema": MODEL_CONFIG_SCHEMA, "mandatory": True},
-            {"suffix": "tiers", "schema": GEOTIER_CONFIG_SCHEMA, "mandatory": True},
-        ]
-        # Add a tab for each text scoring file provided
+            {"suffix": "tiers", "schema": GEOTIER_CONFIG_SCHEMA, "mandatory": True}, ]
+
+        # Add a tab for each Text Scoring file provided
         for suffix in text_score_suffixes:
             self.config_files_meta.append(
                 {"suffix": f"{suffix}_weights", "schema": TEXT_WEIGHTS_SCHEMA, "mandatory": False}
@@ -65,17 +72,11 @@ class ImportanceRank(QMainWindow):
 
         # Runner widget UI elements
         self.runner_widget = QWidget()
-        self.run_profile_button = QPushButton("Rank")
+        self.run_profile_button = QPushButton("Run")
         self.console_output = QTextEdit()
 
-        # --- columns to drop to the Scores table---
-        hide_scores_columns = ["article_length", "item_name_score", "sub_category_score", "area",
-            "wikipedia_X"]
-        self.scores_tab = CsvTable()
-
-        # --- columns to drop to the Ranks table---
-        hide_ranks_columns = ["osm_category", "lon", "sub_category_score", "area", "wikipedia_X"]
-        self.tiers_tab = CsvTable()
+        self.tiers_tab = DataFrameWidget(self)
+        self.scores_tab = DataFrameWidget(self)
 
         self._setup_ui()
         self._connect_signals()
@@ -116,14 +117,30 @@ class ImportanceRank(QMainWindow):
         top_layout.addWidget(self.save_button)
 
         self.new_button.setFixedWidth(80)
-        self.new_button.clicked.connect(self.on_new_clicked) # Connect signal
+        self.new_button.clicked.connect(self.on_new_clicked)  # Connect signal
         top_layout.addWidget(self.new_button)
 
         #  Rank Button
         self.run_profile_button.setText("▶ Rank")
         self.run_profile_button.setFixedWidth(100)
-        # Optional: styling to make it stand out
-        self.run_profile_button.setStyleSheet("font-weight: bold;")
+
+        #  Green buuton
+        self.run_profile_button.setStyleSheet("""
+            QPushButton {
+                background-color: #336B52;  /* Professional Dark Green */
+                color: white;               /* White Text */
+                font-weight: bold;
+                border-radius: 4px;         /* Rounded corners */
+                padding: 4px;
+                border: 1px solid #1B5E20;  /* Slight border for definition */
+            }
+            QPushButton:hover {
+                background-color: #388E3C;  /* Slightly lighter on hover */
+            }
+            QPushButton:pressed {
+                background-color: #1B5E20;  /* Darker when clicked */
+            }
+        """)
         top_layout.addWidget(self.run_profile_button)
 
         # --- Editor Tabs ---
@@ -191,31 +208,29 @@ class ImportanceRank(QMainWindow):
         return any(self._dirty_state.values())
 
     def _create_editor_tab(self, name: str):
-        editor = QPlainTextEdit()
+        editor = YamlEditor()  # Highlighter is created inside here now
+
         font = QFont("monospace")
         editor.setFont(font)
         editor.setStyleSheet(
             "QPlainTextEdit { background-color: #272822; color: #F8F8F2; font-size: 14px; }"
-            )
-        PygmentsHighlighter(editor.document())
+        )
+
         editor.textChanged.connect(lambda name=name: self.mark_dirty(name))
         return editor
 
     def _connect_signals(self):
+        # ---  Keyboard Shortcut (Cmd+S / Ctrl+S) ---
+        self.save_shortcut = QShortcut(QKeySequence.Save, self)
+        self.save_shortcut.activated.connect(self.save_all_files)
         self.load_button.clicked.connect(self.load)
         self.save_button.clicked.connect(self.save_all_files)
         self.category_input.returnPressed.connect(self.load)
         self.run_profile_button.clicked.connect(self.start_profile_build)
         self.editor_tabs.currentChanged.connect(self.on_tab_changed)
-        self.controller.build_finished.connect(self.refresh_data_viewers)
-
-        # ---  Keyboard Shortcut (Cmd+S / Ctrl+S) ---
-        self.save_shortcut = QShortcut(QKeySequence.Save, self)
-        self.save_shortcut.activated.connect(self.save_all_files)
-
         self.controller.build_started.connect(self.on_build_started)
+        self.controller.build_finished.connect(self.refresh_data_viewers)
         self.controller.build_finished.connect(self.on_build_finished)
-        self.controller.build_finished.connect(self.refresh_data_viewers)  # Auto-refresh on finish
         self.controller.build_error.connect(self.on_build_error)
         self.controller.log_received.connect(self.update_console)
 
@@ -223,7 +238,7 @@ class ImportanceRank(QMainWindow):
         if self.any_dirty():
             reply = QMessageBox.question(
                 self, "Unsaved Changes", "Save changes?", QMessageBox.Save | QMessageBox.Cancel
-                )
+            )
             if reply == QMessageBox.Save: self.save_all_files()
 
     def get_filename(self, category: str, suffix: str) -> Path:
@@ -238,7 +253,9 @@ class ImportanceRank(QMainWindow):
 
         msg = (f"Create new configuration files for category: '{category}'?\n\n"
                "This will copy templates (xx_*) to create your new config files.")
-        if QMessageBox.question(self, "Create New Category", msg, QMessageBox.Ok | QMessageBox.Cancel) != QMessageBox.Ok:
+        if QMessageBox.question(
+                self, "Create New Category", msg, QMessageBox.Ok | QMessageBox.Cancel
+                ) != QMessageBox.Ok:
             return
 
         # 1. Setup Directories & Imports
@@ -250,7 +267,9 @@ class ImportanceRank(QMainWindow):
         try:
             from ImportanceScore import resources as pkg_resources
         except ImportError:
-            QMessageBox.critical(self, "Import Error", "Could not import 'ImportanceScore.resources'.")
+            QMessageBox.critical(
+                self, "Import Error", "Could not import 'ImportanceScore.resources'."
+                )
             return
 
         # 2. Build the Copy Plan (List of tuples: [source_name, dest_path])
@@ -268,7 +287,7 @@ class ImportanceRank(QMainWindow):
         copy_plan.append(("db_config.yml", config_dir / "db_config.yml"))
         copy_plan.append(("ignore_tags.yml", config_dir / "ignore_tags.yml"))
 
-    # 3. Execute Copy
+        # 3. Execute Copy
         created_files = []
         try:
             for template_name, dest_path in copy_plan:
@@ -285,44 +304,119 @@ class ImportanceRank(QMainWindow):
 
             # 4. Report Results
             if created_files:
-                QMessageBox.information(self, "Success",
-                                        f"Created {len(created_files)} files in config/:\n" +
-                                        "\n".join(created_files))
+                QMessageBox.information(
+                    self, "Success",
+                    f"Created {len(created_files)} files in config/:\n" + "\n".join(created_files)
+                    )
                 self.load()
             else:
-                QMessageBox.information(self, "No Changes", "No new files were created (files may already exist).")
+                QMessageBox.information(
+                    self, "No Changes", "No new files were created (files may already exist)."
+                    )
 
         except Exception as e:
             QMessageBox.critical(self, "Error Creating Files", str(e))
 
-    def refresh_data_viewers(self):
-        """Reloads the data in the bottom viewer tabs."""
+    def refresh_data_viewers(self) -> None:
+        """Reload the data in the viewer tabs."""
+        self.tiers_tab.clear()
+        self.scores_tab.clear()
+
         category = self.category_input.text().strip()
         region = self.region_input.text().strip()
 
-        if not category or not region:
-            QMessageBox.warning(self, "Input Error", "Please provide a Category and Region.")
+        try:
+            scores_file, tiers_file = self.get_valid_paths(category, region)
+        except Exception as exc:
+            QMessageBox.warning( self, "Error", str(exc))
             return
 
-        base_path = Path("build") / region / "interim"
+        hide_scores_columns = [
+            "article_length",
+            "item_name_score",
+            "sub_category_score",
+            "area",
+            "wikipedia_X",
+            "link_count",
+            "tag_count",
+        ]
 
-        hide_scores_columns = ["article_length", "item_name_score", "sub_category_score", "area",
-            "wikipedia_X"]
+        hide_ranks_columns = [
+            "osm_category",
+            "lon",
+            "sub_category_score",
+            "area",
+            "wikipedia_X",
+        ]
+
+        if scores_file.exists():
+            self.scores_tab.load(
+                scores_file,
+                hide_columns=hide_scores_columns,
+                float_precision=1,
+            )
+        if tiers_file.exists():
+            self.tiers_tab.load(
+                tiers_file,
+                hide_columns=hide_ranks_columns,
+                float_precision=1,
+            )
+
+    def get_valid_paths(self, category: str, region: str) -> tuple[Path, Path]:
+        """Validate user input and return the required viewer file paths.
+
+        This method validates the selected region and category against the build
+        directory contents, then verifies that the expected output files exist for
+        the requested combination.
+
+        Args:
+            category: User-selected category name.
+            region: User-selected region name.
+
+        Returns:
+            A tuple of ``(scores_file, tiers_file)`` when validation succeeds.
+
+        Raises:
+            FileNotFoundError: If the build directory cannot be scanned or if a
+                required output file is missing.
+            NotADirectoryError: If the build path exists but is not a directory.
+            ValueError: If the region or category is missing or invalid.
+        """
+        try:
+            result = find_regions_and_categories(self.build_dir_name)
+        except (FileNotFoundError, NotADirectoryError) as exc:
+            raise type(exc)(
+                "Build directory not found\n\n"
+                f"Details: {exc}\n\n"
+            ) from exc
+
+        valid_regions = sorted(result.regions)
+        valid_categories = sorted(result.categories)
+
+        if region not in valid_regions:
+            raise ValueError(
+                f"'{region}' is not a valid region.\n\n"
+                f"Available regions:\n{', '.join(valid_regions)}\n\n"
+            )
+
+        if category not in valid_categories:
+            raise ValueError(
+                f"'{category}' is not a valid category.\n\n"
+                f"Available categories:\n{', '.join(valid_categories)}\n\n"
+            )
+
+        base_path = Path(self.build_dir_name, region, self.interim_dir_name)
         scores_file = base_path / f"{region}_{category}_score_explain.csv"
-
-        hide_ranks_columns = ["osm_category", "lon", "sub_category_score", "area", "wikipedia_X"]
         tiers_file = base_path / f"{region}_{category}_tiers.csv"
 
-        self.tiers_tab.clear()
-        self.scores_tab.load(scores_file, remove_columns=hide_scores_columns)
-        self.tiers_tab.load(tiers_file, remove_columns=hide_ranks_columns)
+        return scores_file, tiers_file
 
     def load(self):
         if self.any_dirty():
             reply = QMessageBox.question(
                 self, "Unsaved Changes", "Save before loading?",
                 QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel
-                )
+            )
             if reply == QMessageBox.Save:
                 if not self.save_all_files(): return
             elif reply == QMessageBox.Cancel:
@@ -334,7 +428,9 @@ class ImportanceRank(QMainWindow):
 
         category = self.category_input.text().strip()
         if not category:
-            print("LOAD - NO CATEGORY")
+            QMessageBox.critical(
+                self, "Error","Category is empty"
+            )
             return
 
         for meta in self.config_files_meta:
@@ -350,10 +446,9 @@ class ImportanceRank(QMainWindow):
                     content = file_name.read_text(encoding='utf-8')
                     editor.setPlainText(content)
                 except Exception as e:
-                    print(f"Error {e}")
                     QMessageBox.critical(
                         self, "Validation Error", f"File '{file_name}' is invalid:\n{e}"
-                        )
+                    )
                     # Load content anyway so user can fix it
                     editor.setPlainText(file_name.read_text(encoding='utf-8'))
             else:
@@ -398,7 +493,7 @@ class ImportanceRank(QMainWindow):
                 try:
                     file_name.write_text(content, encoding='utf-8')
                     self.mark_clean(suffix)
-                    any_file_saved = True # Mark that a save occurred
+                    any_file_saved = True  # Mark that a save occurred
                 except Exception as e:
                     if prompt: QMessageBox.critical(
                         self, "File Write Error", f"Could not save '{file_name}':\n{e}"
@@ -409,14 +504,15 @@ class ImportanceRank(QMainWindow):
         if any_file_saved:
             try:
                 # This  file now represents the "last saved" time for this category's config
-                marker_file = Path( f"build/{region}/interim/{region}_{category}_features.csv")
+                marker_file = Path(f"build/{region}/interim/{region}_{category}_features.csv")
                 marker_file.touch()
                 print(f"--- Touched dependency: {marker_file} ---")
             except Exception as e:
-                if prompt: QMessageBox.critical(self, "Marker File Error", f"Could not touch dependency marker file:\n{e}")
+                if prompt: QMessageBox.critical(
+                    self, "Marker File Error", f"Could not touch dependency marker file:\n{e}"
+                    )
 
         return True
-
 
     def closeEvent(self, event: QCloseEvent):
         if self.controller.is_running():
@@ -427,7 +523,7 @@ class ImportanceRank(QMainWindow):
             reply = QMessageBox.question(
                 self, "Unsaved Changes", "Save before exiting?",
                 QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel
-                )
+            )
             if reply == QMessageBox.Save:
                 if not self.save_all_files():
                     event.ignore()
@@ -442,10 +538,14 @@ class ImportanceRank(QMainWindow):
 
     def start_profile_build(self):
         category, region = self.category_input.text().strip(), self.region_input.text().strip()
-        if not region or not category:
-            QMessageBox.warning(self, "Input Error", "Provide a valid Category and Region.")
+        try:
+            self.get_valid_paths(category, region)
+        except Exception as exc:
+            QMessageBox.warning( self, "Error", str(exc))
             return
 
+        self.tiers_tab.clear()
+        self.scores_tab.clear()
         self.editor_tabs.setCurrentWidget(self.runner_widget)
 
         # 1. Construct the hypothetical profile name
@@ -460,8 +560,7 @@ class ImportanceRank(QMainWindow):
             print(f"ℹ️ Using SEGMENT:{region} CATEGORY:{category}.")
             # Use Variable mode
             cli_vars = {
-                "SEGMENT": region,
-                "CATEGORY": category
+                "SEGMENT": region, "CATEGORY": category
             }
             # We pass empty profile_name to indicate generic run
             self._execute_build(BuildWorker, profile_name="", cli_vars=cli_vars)
@@ -497,21 +596,21 @@ class ImportanceRank(QMainWindow):
         self.category_input.setEnabled(enabled)
         self.load_button.setEnabled(enabled)
         self.save_button.setEnabled(enabled)
-        self.new_button.setEnabled(enabled) # Disable New button during build
+        self.new_button.setEnabled(enabled)  # Disable New button during build
 
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
-    parser = argparse.ArgumentParser(description="Importance Ranking Editor")
+    parser = argparse.ArgumentParser(description="Importance Ranking")
     parser.add_argument(
-        "config",        nargs='?',  default="default", help="Name of the LiteBuild config file (e.g., 'LB_lite_build.yml')."
-        )
+        "config", nargs='?', default="default",
+        help="Name of the LiteBuild config file (e.g., 'LB_lite_build.yml')."
+    )
 
     # Argument to specify text scoring files
     parser.add_argument(
-        "--text-scores",
-        nargs='*', # 0 or more arguments
-        default=["item_name", "sub_category"], # Default to the  hardcoded values
+        "--text-scores", nargs='*',  # 0 or more arguments
+        default=["item_name", "sub_category"],  # Default to the  hardcoded values
         help="Space-separated list of suffixes for text weight files (e.g., 'name description')."
     )
     args = parser.parse_args()

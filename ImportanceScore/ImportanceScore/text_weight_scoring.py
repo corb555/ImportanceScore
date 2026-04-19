@@ -12,6 +12,7 @@ import pandas as pd
 
 from ImportanceScore.manifest import Manifest
 
+
 def normalize_text(text: str) -> str:
     """
     Performs robust Unicode normalization and lowercasing on a string.
@@ -20,10 +21,12 @@ def normalize_text(text: str) -> str:
         return ''
     return unicodedata.normalize('NFKC', text).lower()
 
+
 class _TextScorer:
     """
     A high-performance text scorer for 'contains' substring matching.
     """
+
     def __init__(self, phrases_with_scores: Dict[str, int]):
         """
         Initializes the scorer. Note: Punctuation exceptions are no longer
@@ -49,8 +52,8 @@ class _TextScorer:
 
 
 def apply_text_weights(
-        df: pd.DataFrame, text_weight_columns: List[str], category: str,
-        config_dir: str = "config", verbose: bool = True
+        df: pd.DataFrame, text_weight_columns: List[str], category: str, config_dir: str = "config",
+        verbose: bool = True
 ) -> None:
     """
     Applies text-based weight scores using a hybrid Regex + FlashText approach.
@@ -69,7 +72,9 @@ def apply_text_weights(
 
         if col not in df.columns:
             df[score_col] = 0
-            log_msg(True, f"   Column '{col}' not found. Creating empty score column '{score_col}'.")
+            log_msg(
+                True, f"   Column '{col}' not found. Creating empty score column '{score_col}'."
+                )
             continue
 
         df[score_col] = 0
@@ -80,7 +85,8 @@ def apply_text_weights(
         # --- STAGE 0: Punctuation / Non-Alphanumeric (Regex) ---
         # Identify "contains" rules that have NO alphanumeric characters (e.g. "(" or "-")
         # FlashText is bad at these, so we use Pandas str.contains
-        punct_phrases = {p: w for p, w in contains_phrases.items() if not any(c.isalnum() for c in p)}
+        punct_phrases = {p: w for p, w in contains_phrases.items() if
+                         not any(c.isalnum() for c in p)}
 
         if punct_phrases:
             for symbol, weight in punct_phrases.items():
@@ -124,6 +130,7 @@ def apply_text_weights(
 
         matches = (df[score_col] != 0).sum()
         log_msg(verbose, f"  ✅ Assigned text weights to '{score_col}' for {matches} rows.")
+
 
 # ... (read_text_weights_config, log_msg, and schema remain unchanged) ...
 def read_text_weights_config(path: Path) -> Tuple[Dict[str, int], Dict[str, int]]:
@@ -177,6 +184,7 @@ def read_text_weights_config(path: Path) -> Tuple[Dict[str, int], Dict[str, int]
 
     return contains_phrases, match_phrases
 
+
 def log_msg(verbose: bool, msg: str) -> None:
     if verbose:
         print(msg)
@@ -185,20 +193,13 @@ def log_msg(verbose: bool, msg: str) -> None:
 # The schema defining the structure of the YAML configuration file.
 text_weights_schema = {
     "text_weights": {
-        "type": "list",
-        "required": True,
-        "schema": {
-            "type": "dict",
-            "schema": {
+        "type": "list", "required": True, "schema": {
+            "type": "dict", "schema": {
                 "weight": {"type": "integer", "required": True},
-                "description": {"type": "string", "required": True, "empty": False},
-                "contains": {
-                    "type": "list", "required": False,
-                    "schema": {"type": "string", "empty": False}
-                },
-                "match": {
-                    "type": "list", "required": False,
-                    "schema": {"type": "string", "empty": False}
+                "description": {"type": "string", "required": True, "empty": False}, "contains": {
+                    "type": "list", "required": False, "schema": {"type": "string", "empty": False}
+                }, "match": {
+                    "type": "list", "required": False, "schema": {"type": "string", "empty": False}
                 },
             },
         },

@@ -83,7 +83,7 @@ def main():
         print(f"Load Classification config: {paths.classification_config}")
         classification_config = manifest.load_config(
             paths.classification_config, CLASSIFICATION_SCHEMA
-            )
+        )
 
         # We need the full labeled dataset for tuning.
         loader = DataLoader(model_config)
@@ -105,7 +105,7 @@ def main():
     study.optimize(
         lambda trial: objective(
             trial, args, model_config, classification_config, X_labeled, y_labeled
-            ), n_trials=50  # Number of different parameter combinations to try
+        ), n_trials=50  # Number of different parameter combinations to try
     )
 
     # --- 3. Print the Results ---

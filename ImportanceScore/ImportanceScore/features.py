@@ -31,6 +31,7 @@ class FeaturePreprocessor:
     Orchestrates the feature preprocessing pipeline by executing a configurable
     sequence of independent transformation strategies.
     """
+
     def __init__(self, model_config: Dict[str, Any], category: str, model_name: str):
         """Initializes the FeaturePreprocessor."""
         self.config = model_config
@@ -42,16 +43,13 @@ class FeaturePreprocessor:
         # This property will store the names of columns created during one-hot encoding.
         self.one_hot_column_names: List[str] = []
 
-        self.pipeline_steps = [
-            ("feature_interactions", transformations.apply_feature_interactions),
+        self.pipeline_steps = [("feature_interactions", transformations.apply_feature_interactions),
             ("fillna", lambda df, cfg, log: transformations.apply_fillna(
                 df, cfg, [self.target_col_name], log, self.category
             )),
             ("text_weight_columns", lambda df, cfg, log: transformations.apply_text_weight_scoring(
                 df, {"columns": cfg}, self.category, log
-            )),
-            ("conditional_adjustment", transformations.apply_conditional_adjustment),
-        ]
+            )), ("conditional_adjustment", transformations.apply_conditional_adjustment), ]
 
     def transform(
             self, raw_dataframe: pd.DataFrame, training: bool = True
@@ -131,6 +129,7 @@ class FeaturePreprocessor:
             _validate_tag(X, col, threshold=1, logger=self.logger)
 
         self.logger.info("\n")
+
 
 # ---  Utility Functions ---
 

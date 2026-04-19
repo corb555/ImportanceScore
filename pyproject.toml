@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ImportanceScore"
-version= "1.1.2"
+version= "1.2"
 description = "A tool for creating heuristic and ML-based importance scores."
 authors = [{ name = "corb" }]
 readme = "docs/readme.md"

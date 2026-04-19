@@ -100,8 +100,7 @@ class ImportanceModel:
                 print(f"  {name:<20} {score:.3f}")
             print()
 
-            #if display_plots:
-            #    self._plot_feature_importance(True, "logs/importance.png")
+            # if display_plots:  #    self._plot_feature_importance(True, "logs/importance.png")
 
         if save_path:
             os.makedirs(os.path.dirname(save_path), exist_ok=True)

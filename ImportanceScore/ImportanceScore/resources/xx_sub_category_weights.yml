@@ -1,5 +1,0 @@
-text_weights:
-  - weight: 1
-    description: "high"
-    contains:
-      - volcano

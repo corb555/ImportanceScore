@@ -98,13 +98,11 @@ class DataLoader:
 
 # Schema for Model config
 MODEL_CONFIG_SCHEMA = {
-    'config_type': {'type': 'string','required': True,'allowed': ["ModelConfig"] },
-    'anomaly_group_key': {'type': 'string', 'required': False},
-    'model': {
+    'config_type': {'type': 'string', 'required': True, 'allowed': ["ModelConfig"]},
+    'anomaly_group_key': {'type': 'string', 'required': False}, 'model': {
         'type': 'string', 'required': True,
         'allowed': ['WLM', 'RFR', 'GBT', 'LOGR', 'SVM', 'SVR', 'LR']
-    },
-    'id_column': {'type': 'string', 'required': True},
+    }, 'id_column': {'type': 'string', 'required': True},
     'name_column': {'type': 'string', 'required': True},
     'regressor_target': {'type': 'string', 'required': True},
     'base_score_column': {'type': 'string', 'required': False},
@@ -173,19 +171,14 @@ MODEL_CONFIG_SCHEMA = {
     }
 }
 
-
-
 CLASSIFICATION_SCHEMA = {
-    'config_type': {'type': 'string','required': True,'allowed': ["Classification"] },
-    'keys': {'type': 'dict', 'required': True},
-    'output_tag': {'type': 'string', 'required': True},
+    'config_type': {'type': 'string', 'required': True, 'allowed': ["Classification"]},
+    'keys': {'type': 'dict', 'required': True}, 'output_tag': {'type': 'string', 'required': True},
     'score_key': {'type': 'string', 'required': True},
-    'style': {'type': 'string', 'required': False},
-    'features': {'type': 'list', 'required': True},
+    'style': {'type': 'string', 'required': False}, 'features': {'type': 'list', 'required': True},
     'require_name': {
-        'type': 'boolean',
-        'required': False, # It's an optional setting
-        'default': True    # A sensible default: usually we want named features
+        'type': 'boolean', 'required': False,  # It's an optional setting
+        'default': True  # A sensible default: usually we want named features
     },
 
     'debug_ids': {
@@ -194,16 +187,10 @@ CLASSIFICATION_SCHEMA = {
     },
 
     'enrichment': {
-        'type': 'list',
-        'required': False,
-        'schema': {
-            'type': 'dict',
-            'schema': {
-                'file_suffix': {'type': 'string', 'required': True},
-                'columns': {
-                    'type': 'list',
-                    'required': True,
-                    'schema': {'type': 'string'}
+        'type': 'list', 'required': False, 'schema': {
+            'type': 'dict', 'schema': {
+                'file_suffix': {'type': 'string', 'required': True}, 'columns': {
+                    'type': 'list', 'required': True, 'schema': {'type': 'string'}
                 }
             }
         }

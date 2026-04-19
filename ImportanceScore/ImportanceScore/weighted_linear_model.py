@@ -35,7 +35,7 @@ class WeightedLinearModel(BaseEstimator, RegressorMixin):
         self.intercept = intercept
         self.max_contribution = max_contribution
         self.verbose = verbose
-        self._is_fitted = True # It's "fitted" by definition upon instantiation
+        self._is_fitted = True  # It's "fitted" by definition upon instantiation
 
     def predict(self, X: pd.DataFrame) -> np.ndarray:
         """Computes weighted scores for input samples."""
@@ -69,7 +69,7 @@ class WeightedLinearModel(BaseEstimator, RegressorMixin):
         try:
             features_used = [f for f, _, _ in self._iter_feature_coefficients()]
         except Exception as e:
-            raise ValueError(f"   {e}" )
+            raise ValueError(f"   {e}")
 
         if self.verbose:
             print(
@@ -79,7 +79,10 @@ class WeightedLinearModel(BaseEstimator, RegressorMixin):
             print(f"➡️  Features used: {features_used}")
 
         if self.base_score_column and self.base_score_column not in X.columns:
-            raise ValueError(f"Features CSV is missing required base_score_column '{self.base_score_column}' set in model config")
+            raise ValueError(
+                f"Features CSV is missing required base_score_column '{self.base_score_column}' "
+                f"set in model config"
+                )
 
         # The `explanations_df` starts as a copy of ALL input features.
         explanations_df = X.copy()
@@ -87,8 +90,8 @@ class WeightedLinearModel(BaseEstimator, RegressorMixin):
 
         for feature, coefficient, mode in self._iter_feature_coefficients():
             if feature not in X.columns:
-                if self.verbose:
-                    print(f"  ⚠️ Warning: Column '{feature}' not found. Skipping.")
+                if self.verbose and mode != "asis":
+                    print(f"  ⚠️ Warning: Column '{feature}' not found. Mode:{mode} Skipping.")
                 # Add the empty contrib column so the schema is consistent.
                 explanations_df[f"{feature}_X"] = 0
                 continue
@@ -136,7 +139,9 @@ class WeightedLinearModel(BaseEstimator, RegressorMixin):
                         raise ValueError(f"Invalid mode '{mode}' for feature '{feature}'.")
                     yield feature, coefficient, mode
                 except KeyError as e:
-                    raise ValueError(f"Config error:  '{feature}' is missing key : {e}\n   Fix the _classification file")
+                    raise ValueError(
+                        f"Config error:  '{feature}' is missing key : {e}\n   Fix the _classification file"
+                        )
             else:
                 raise ValueError(f"Invalid feature coefficient entry: {entry}")
 
