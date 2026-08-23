@@ -20,8 +20,8 @@ class WeightedLinearModel(BaseEstimator, RegressorMixin):
     coefficients and modes to input features.
     """
 
-    # Class-level version.
-    # Increment this whenever you make a breaking change to the model's logic
+    # Class-level version numer.
+    # Increment when there is a breaking change to the model's logic
     # or its required parameters.
     __version__ = "1.1"
 

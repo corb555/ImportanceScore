@@ -1,25 +1,25 @@
 
-# Importance Rank Usage Guide
+# Importance Rank App -  Usage Guide
 
-The **Importance Rank** application automates the complex process of scoring and ranking geographic features from OpenStreetMap
+The **Importance Rank** application automates the process of scoring and ranking geographic features from OpenStreetMap
 (OSM) for use in cartography.
 
 It performs the following end-to-end workflow:
 1.  **Extract:** Pulls the specific items to rank from an OSM file (e.g., peaks, waterfalls, etc.).
-2.  **Clean & Enhance:** Normalizes the data and adds external metrics (e.g., Wikipedia popularity).
+2.  **Clean & Enhance:** Normalizes the data and adds external metrics (e.g., Wikipedia popularity, population, peak prominence).
 3.  **Score:** Calculates a raw importance score for each item based on configurable rules.
-4.  **Rank:** Converts scores into ranks, ensuring important features are spatially separated.
-5.  **Publish:** Loads the final rank data back into your GIS database.
+4.  **Rank:** Converts scores into ranks, ensuring important features are spatially separated. Each rank has a minimum score and separation.
+5.  **Publish:** Loads the ranks into your GIS database.
 
 ---
-##  Workflow Overview - Random Forest Regressor
+##  Workflow Overview - Random Forest Regressor (RFR)
 
 If you have quality training data, you can use the Random Forest Regressor.
 TODO 
 
-##  Workflow Overview - Weighted Linear Model
+##  Workflow Overview - Weighted Linear Model (WLM)
 
-If you don't have training data, you can instead set coefficients for various attributes, such as height,
+If you don't have training data, you can instead use WLM and manually set coefficients for attributes, such as height,
 number of OSM tags, length of wikipedia article, etc.
 Defining the best Weighted Linear coefficients  requires
 experimentation to find the right balance between multiple attributes.
@@ -27,23 +27,23 @@ experimentation to find the right balance between multiple attributes.
 The Importance Rank GUI is designed specifically for this iterative loop:
 
 **Step 1: Tune the Scores **
-First, you must ensure the model correctly identifies which items are "better" than others.
+First, you must ensure the model correctly identifies which items score higher than others.
 1.  **Edit:**
-    *   Adjust weighting coefficients in the **Classification** tab.
+    *   Create and adjust weighting coefficients in the **Classification** tab.
     *   Cap outliers and normalize data ranges in the **Model** tab.
     *   Boost specific keywords or sub categories using the **Text Scoring** tabs.
 2.  **Run:** Execute the ranking engine.
 3.  **Analyze:** Sort the results table by the calculated score. Look at the columns ending in
-    `_X` (e.g., `prominence_X`, `wikipedia_X`). These show exactly how many points each feature
+    `_X` (e.g., `prominence_X`, `wikipedia_X`). These show  how many points each feature
     contributed to the final score.
-4.  **Refine Scores:** If "Half Dome" is  ranked too low, increase the `item_name_score` coefficient.
+4.  **Refine Scores:** If a specific item, "Half Dome", is  ranked too low, you can directly increase the `item_name_score` coefficient.
     If obscure peaks are ranked too high, decrease the `elevation` coefficient. Repeat until the
     scores match your preference.
 **Step 2: Tune the Ranks (Final Buckets)**
-    Once the scores are correct (i.e., the best items have the highest scores), you adjust the **Tiers**.
+    Once the scores are correct (i.e., the "best" items have the highest scores), you adjust the **Tiers**.
 *   The ranking system converts raw scores into discrete ranks/tiers.
 *   Use the **Tiers** tab to adjust the tier cutoffs. For example, if too many items are ending up 
-in Rank 1, you may need to adjust the cutoffs to spread them out.
+in Rank 1, you may need to adjust the score cutoffs to spread them out.
 ---
 ##  Usage 
 
@@ -53,11 +53,11 @@ The GUI acts as a unified control center for managing the configuration files an
 
 *   **Region:** Enter the geographic region identifier (e.g., `uswest`, `useast`).
 *   **Category:** Enter the entity type you are working on (e.g., `peaks`, `waterfalls`, `places`).
-    *   *Tip:* You can define classification rules once for a Category (e.g., `peaks`) and re-use them across multiple Regions.
+    *   *Tip:* You define classification rules once for a Category (e.g., `peaks`) and re-use them across multiple Regions.
 *   **[New]:** Creates a set of template configuration files for a new Category.
 *   **[Load]:** Loads all existing configuration files for the specified Category/Region.
 *   **[Save]:** Saves changes made in any of the tabs.
-*   **[Rank]:** Runs the full ranking engine pipeline.
+*   **[Rank]:** Runs the  ranking engine pipeline.
 
 ---
 
@@ -65,15 +65,15 @@ The GUI acts as a unified control center for managing the configuration files an
 
 The system requires several configuration files to define how items are scored. The **[New]** button simplifies this setup.
 
-### Quick Start Guide (Peaks)
+### Quick Start Guide (example Peaks)
 1.  **Data:** Download a small `.osm.pbf` file (e.g., a mountainous area) and place it in `data/external/` under your working directory.
 2.  **Initialize:** Enter `peaks` in the **Category** field and your region name in the **Region** field. Click **[New]**.
-3.  **Templates:** The system will generate sample files pre-configured for ranking peaks based on elevation, prominence, and name.
+3.  **Templates:** The system will generate **sample** files  for ranking.
 4.  **Run:** Click **[Rank]** to see the initial results, then use the tabs to tune the scoring logic.
 
 ### Custom Categories
-To rank a different entity (e.g., `poi`), simply enter `poi` as the category and click **[New]**. You will then need to switch the 
-config files from being peaks oriented to being focused on your entity.
+To rank a different entity (e.g., `poi`), simply enter `poi` as the category and click **[New]**. You will then need to update the 
+config files from being peaks oriented to being focused on the new category.
 1.  Edit the **Classification** tab to change the OSM filter (e.g., from `natural=peak` to `amenity=restaurant`).
 2.  Edit the **Model** tab to change the scoring criteria (e.g., remove `elevation` and add `tag_count`).
 
@@ -98,9 +98,9 @@ The application organizes the configuration files into editable tabs.
 
 Once your configuration is complete, click the **Rank** button.
 
-*   **Rank Button:** Clicking this executes the full pipeline. You can watch the progress log in 
+*   **Rank Button:** Clicking this executes the full pipeline. You can watch the progress in 
 the log window.
-*  This triggers feature extraction, enrichment, scoring calculation, tier assignment, and database updates.
+*  This triggers: feature extraction, enrichment, scoring calculation, tier assignment, and GIS database updates.
 
 ## Workflow Visualization
 ```mermaid
@@ -130,7 +130,8 @@ graph TD;
 ## 4. Analyzing Results
 
 The bottom section of the application displays a detailed, interactive table of the results. This allows you to verify if your 
-scoring logic is working as intended and use the edit tabs to tweak as needed.
+scoring logic is working as intended and use the edit tabs to tweak as needed.  Focus on getting scores correct before working
+on ranks.
 
 *   **Scores Tab:** Shows the raw data and calculated scores.
     *   **Tip:** Columns ending in `_X` represent the **weighted contribution** of that feature to the final score. This helps you debug which factors are driving the ranking.
@@ -139,13 +140,13 @@ scoring logic is working as intended and use the edit tabs to tweak as needed.
 
 ## 5. Advanced: Customizing the Workflow
 
-The actual processing steps (extraction, model training, database update) are orchestrated by **LiteBuild**, driven by the 
-`LB_classify_OSM.yml` workflow configuration. Most users will never need to modify this file.
+The  processing steps (extraction, model training, database update) are orchestrated by **LiteBuild**, driven by the 
+`BUILD_classify_OSM.yml` workflow configuration. _Most users will never need to modify this file_.
 
 ### How it runs
 When you click "Rank," the application launches LiteBuild based on your inputs:
 
-1.  **Profile Check:** It first checks `LB_classify_OSM.yml` for a specific **Profile** matching the name `{Region}_{Category}` 
+1.  **Profile Check:** It first checks `BUILD_classify_OSM.yml` for a specific **Profile** matching the name `{Region}_{Category}` 
 2. (e.g., `uswest_fault`).
     *   If found, it runs that specific profile (useful for overriding default parameters or filenames).
 2.  **Generic Mode:** If no profile exists, it passes your inputs as  (`--vars SEGMENT={Region} 
@@ -271,3 +272,23 @@ _Executes rule: `update_column`_
 update-column --target-column rank --target-key osm_id --target-tables planet_osm_point --target-tables planet_osm_line --target-tables planet_osm_polygon --input-csv build/uswest/interim/uswest_peaks_tiers.csv --db-config config/db_config.yml --marker-file build/markers/uswest_peaks_rank.updated --ignore-errors
 ```
 ---
+
+## Configuration files
+
+BUILD_classify_OSM.yml
+db_config.yml
+ignore_tags.yml
+layer_studio.yml
+tier_separation.yml
+martin_config.yml
+martin_cp.yml
+omt_functions.yml
+omt_prepare.yml
+
+Per category files:
+xx_classification.yml
+xx_features.yml
+xx_item_name_weights.yml
+xx_model.yml
+xx_sub_category.yml
+xx_tiers.yml

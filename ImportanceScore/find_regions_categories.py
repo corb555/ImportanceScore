@@ -101,7 +101,7 @@ def _validate_build_dir(build_path: Path) -> None:
         NotADirectoryError: If the path exists but is not a directory.
     """
     if not build_path.exists():
-        raise FileNotFoundError(f"Build directory does not exist: {build_path}")
+        raise FileNotFoundError(f"Build directory does not exist: '{build_path}'.\nThere should be a 'build' directory and a 'config' directory")
 
     if not build_path.is_dir():
         raise NotADirectoryError(f"Build path is not a directory: {build_path}")

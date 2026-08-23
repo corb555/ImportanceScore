@@ -19,8 +19,8 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QLabel, QLine
 import yaml
 from YMLEditor.yaml_reader import ConfigLoader
 
-from custom_editor import YamlEditor
-from importance_schema import (CLASSIFICATION_SCHEMA, MODEL_CONFIG_SCHEMA, GEOTIER_CONFIG_SCHEMA,
+from ImportanceScore.custom_editor import YamlEditor
+from ImportanceScore.importance_schema import (CLASSIFICATION_SCHEMA, MODEL_CONFIG_SCHEMA, GEOTIER_CONFIG_SCHEMA,
                                TEXT_WEIGHTS_SCHEMA)
 from ImportanceScore.dataframe_widget import DataFrameWidget
 from ImportanceScore.find_regions_categories import find_regions_and_categories
@@ -82,9 +82,9 @@ class ImportanceRank(QMainWindow):
         self._connect_signals()
 
     def _ensure_default_config_exists(self) -> str:
-        """Extracts the bundled LiteBuild config to config/LB_classify_OSM.yml."""
+        """Extracts the resource bundled LiteBuild config to config/BUILD_classify_OSM.yml."""
         # 1. Define Path
-        target_path = Path("config/LB_classify_OSM.yml")
+        target_path = Path("config/BUILD_classify_OSM.yml")
 
         # 2. Create config Directory if missing
         target_path.parent.mkdir(parents=True, exist_ok=True)
@@ -95,7 +95,7 @@ class ImportanceRank(QMainWindow):
             import importlib.resources
             from ImportanceScore import resources as pkg_resources
 
-            source_file = importlib.resources.files(pkg_resources).joinpath("LB_classify_OSM.yml")
+            source_file = importlib.resources.files(pkg_resources).joinpath("BUILD_classify_OSM.yml")
             with importlib.resources.as_file(source_file) as source_path:
                 shutil.copy(source_path, target_path)
 
@@ -552,7 +552,13 @@ class ImportanceRank(QMainWindow):
         profile_name = f"{region}_{category}"
 
         # 2. Check if it exists in the config file
-        if self.controller.has_profile(profile_name):
+        try:
+            has_profile = self.controller.has_profile(profile_name)
+        except Exception as exc:
+            QMessageBox.warning( self, "Error", str(exc))
+            return
+
+        if has_profile:
             print(f"ℹ️ Using profile '{profile_name}'. ")
             # Use Profile mode (variables are defined inside the profile)
             self._execute_build(BuildWorker, profile_name=profile_name, cli_vars={})
@@ -598,13 +604,12 @@ class ImportanceRank(QMainWindow):
         self.save_button.setEnabled(enabled)
         self.new_button.setEnabled(enabled)  # Disable New button during build
 
-
-if __name__ == "__main__":
+def main():
     app = QApplication(sys.argv)
     parser = argparse.ArgumentParser(description="Importance Ranking")
     parser.add_argument(
         "config", nargs='?', default="default",
-        help="Name of the LiteBuild config file (e.g., 'LB_lite_build.yml')."
+        help="Name of the LiteBuild config file (e.g., 'BUILD_lite_build.yml')."
     )
 
     # Argument to specify text scoring files
@@ -619,3 +624,7 @@ if __name__ == "__main__":
     window.resize(1200, 900)  # Increased height for the new panel
     window.show()
     sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()
