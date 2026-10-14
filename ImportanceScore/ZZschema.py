@@ -1,26 +1,3 @@
-CATEGORY_TIER_SCHEMA = {
-    'type': 'dict', 'required': True, 'schema': {
-        'tier_id': {'type': 'integer', 'required': True},
-        'minimum': {'type': 'number', 'required': True},
-    }
-}
-
-GEOTIER_CONFIG_SCHEMA = {
-    'config_type': {'type': 'string', 'required': True, 'allowed': ["GeoTierConfig"]},
-    'id_column': {'type': 'string', 'required': True},
-    'score_column': {'type': 'string', 'required': True}, 'classification': {
-        'type': 'string', 'required': False, 'default': 'percentile',
-        'allowed': ['percentile', 'score']
-    }, 'output_tier_column': {'type': 'string', 'required': True},
-    'output_raw_tier_column': {'type': 'string', 'required': True},
-    'spatial_separation': {'type': 'boolean', 'required': False, 'default': True},
-    'default_tier_id': {'type': 'integer', 'required': False, 'default': 0},
-    'ignore_scores_below': {'type': 'float', 'required': False, 'default': 0.0},
-    'approximate_distance': {'type': 'boolean', 'required': False, 'default': False},
-    'density_modifier': {'type': 'float', 'required': False, 'default': 1.0},
-    'tiers': {'type': 'list', 'required': True, 'schema': CATEGORY_TIER_SCHEMA},
-}
-
 # Schema for Model config
 MODEL_CONFIG_SCHEMA = {
     'config_type': {'type': 'string', 'required': True, 'allowed': ["ModelConfig"]},
@@ -120,19 +97,4 @@ CLASSIFICATION_SCHEMA = {
             }
         }
     },
-}
-
-TEXT_WEIGHTS_SCHEMA = {
-    "text_weights": {
-        "type": "list", "required": True, "schema": {
-            "type": "dict", "schema": {
-                "weight": {"type": "integer", "required": True},
-                "description": {"type": "string", "required": True, "empty": False}, "contains": {
-                    "type": "list", "required": False, "schema": {"type": "string", "empty": False}
-                }, "match": {
-                    "type": "list", "required": False, "schema": {"type": "string", "empty": False}
-                },
-            },
-        },
-    }
 }

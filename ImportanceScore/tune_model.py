@@ -10,14 +10,13 @@ The final output is the set of best parameters found.
 import argparse
 import sys
 
-import optuna
-from sklearn.model_selection import cross_val_score
-
 from ImportanceScore.data_loader import MODEL_CONFIG_SCHEMA, CLASSIFICATION_SCHEMA, DataLoader
 from ImportanceScore.features import FeaturePreprocessor
 from ImportanceScore.manifest import Manifest
 from ImportanceScore.model import get_model
 from ImportanceScore.project_paths import ProjectPaths
+import optuna
+from sklearn.model_selection import cross_val_score
 
 
 def objective(trial, args, model_config, classification_config, X, y):
@@ -56,9 +55,7 @@ def objective(trial, args, model_config, classification_config, X, y):
     # --- 3. Evaluate the Model using Cross-Validation ---
     # We use cross-validation to get a robust estimate of the model's performance.
     # The scoring metric should be negative because Optuna minimizes.
-    score = cross_val_score(
-        model, X, y, n_jobs=-1, cv=3, scoring='neg_mean_squared_error'
-    ).mean()
+    score = cross_val_score(model, X, y, n_jobs=-1, cv=3, scoring='neg_mean_squared_error').mean()
 
     return score
 
@@ -80,10 +77,8 @@ def main():
         print(f"Load Model config: {paths.model_config}")
         model_config = manifest.load_config(paths.model_config, MODEL_CONFIG_SCHEMA)
 
-        print(f"Load Classification config: {paths.classification_config}")
-        classification_config = manifest.load_config(
-            paths.classification_config, CLASSIFICATION_SCHEMA
-        )
+        print(f"Load Features config: {paths.features_config}")
+        classification_config = manifest.load_config(paths.features_config, CLASSIFICATION_SCHEMA)
 
         # We need the full labeled dataset for tuning.
         loader = DataLoader(model_config)
@@ -103,9 +98,9 @@ def main():
     # --- 2. Run the Optuna Study ---
     study = optuna.create_study(direction="maximize")  # Maximize because neg_mse is negative
     study.optimize(
-        lambda trial: objective(
-            trial, args, model_config, classification_config, X_labeled, y_labeled
-        ), n_trials=50  # Number of different parameter combinations to try
+        lambda trial: objective(trial, args, model_config, classification_config, X_labeled,
+                                y_labeled), n_trials=50
+        # Number of different parameter combinations to try
     )
 
     # --- 3. Print the Results ---

@@ -3,8 +3,8 @@ from typing import Optional, List, Union
 
 import pandas as pd
 from PySide6.QtCore import Qt, QAbstractTableModel, QModelIndex, Signal
-from PySide6.QtWidgets import (QTableView, QHeaderView, QMessageBox, QApplication, QVBoxLayout,
-                               QHBoxLayout, QLineEdit, QPushButton, QLabel, QWidget)
+from PySide6.QtWidgets import (QTableView, QHeaderView, QMessageBox, QVBoxLayout, QHBoxLayout,
+                               QLineEdit, QPushButton, QLabel, QWidget)
 
 
 class FastPandasModel(QAbstractTableModel):
@@ -63,9 +63,8 @@ class FastPandasModel(QAbstractTableModel):
         ascending = (order == Qt.SortOrder.AscendingOrder)
 
         # Sort in-place using Quicksort
-        self._data.sort_values(
-            by=col_name, ascending=ascending, inplace=True, kind='quicksort', na_position='last'
-        )
+        self._data.sort_values(by=col_name, ascending=ascending, inplace=True, kind='quicksort',
+                               na_position='last')
 
         self.layoutChanged.emit()
         self.layout_changed_signal.emit()
@@ -75,12 +74,10 @@ class FastPandasModel(QAbstractTableModel):
         return self._data
 
 
-
 DEFAULT_ROW_HEIGHT = 24
 DEFAULT_COLUMN_WIDTH = 120
 NO_SEARCH_POSITION = 0
 NO_SEARCH_TOTAL = 0
-
 
 
 class DataFrameView(QTableView):
@@ -89,12 +86,8 @@ class DataFrameView(QTableView):
     search_position_changed = Signal(int, int)
 
     def __init__(
-        self,
-        parent=None,
-        row_height: int = DEFAULT_ROW_HEIGHT,
-        word_wrap: bool = False,
-        alternating_colors: bool = True,
-    ):
+            self, parent=None, row_height: int = DEFAULT_ROW_HEIGHT, word_wrap: bool = False,
+            alternating_colors: bool = True, ):
         """Initialize the DataFrame table view.
 
         Args:
@@ -120,11 +113,8 @@ class DataFrameView(QTableView):
         self._last_search_text = ""
 
     def load_data(
-        self,
-        data: Union[pd.DataFrame, str, Path],
-        hide_columns: Optional[List[str]] = None,
-        float_precision: int = 4,
-    ) -> None:
+            self, data: Union[pd.DataFrame, str, Path], hide_columns: Optional[List[str]] = None,
+            float_precision: int = 4, ) -> None:
         """Load data from a DataFrame or CSV path.
 
         Args:
@@ -194,9 +184,7 @@ class DataFrameView(QTableView):
             self.search_position_changed.emit(NO_SEARCH_POSITION, NO_SEARCH_TOTAL)
             return False
 
-        self._current_search_idx = (
-            self._current_search_idx + 1
-        ) % len(self._search_results)
+        self._current_search_idx = (self._current_search_idx + 1) % len(self._search_results)
 
         label_idx, col_name = self._search_results[self._current_search_idx]
 
@@ -213,10 +201,8 @@ class DataFrameView(QTableView):
             self.scrollTo(index, QTableView.ScrollHint.PositionAtCenter)
             self.setFocus()
 
-            self.search_position_changed.emit(
-                self._current_search_idx + 1,
-                len(self._search_results),
-            )
+            self.search_position_changed.emit(self._current_search_idx + 1,
+                                              len(self._search_results), )
             return True
 
         except KeyError:
@@ -242,9 +228,7 @@ class DataFrameView(QTableView):
             return
 
         df = model.get_dataframe()
-        mask = df.astype(str).apply(
-            lambda column: column.str.contains(text, case=False, na=False)
-        )
+        mask = df.astype(str).apply(lambda column: column.str.contains(text, case=False, na=False))
 
         stacked_matches = mask.stack()
         self._search_results = stacked_matches[stacked_matches].index.tolist()
@@ -282,8 +266,7 @@ class ZZDataFrameWidget(QWidget):
         self.search_status_label = QLabel("0/0")
         self.search_status_label.setMinimumWidth(48)
         self.search_status_label.setAlignment(
-            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-        )
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
         self.search_layout.addWidget(QLabel("Find:"))
         self.search_layout.addWidget(self.search_input)
@@ -295,11 +278,8 @@ class ZZDataFrameWidget(QWidget):
         layout.addLayout(self.search_layout)
 
     def load(
-        self,
-        path_or_df: Union[pd.DataFrame, str, Path],
-        hide_columns: Optional[List[str]] = None,
-        float_precision: int = 4,
-    ) -> None:
+            self, path_or_df: Union[pd.DataFrame, str, Path],
+            hide_columns: Optional[List[str]] = None, float_precision: int = 4, ) -> None:
         """Load data into the table.
 
         Args:
@@ -307,11 +287,8 @@ class ZZDataFrameWidget(QWidget):
             hide_columns: Optional list of columns to hide.
             float_precision: Number of decimal places for float values.
         """
-        self.view.load_data(
-            path_or_df,
-            hide_columns=hide_columns,
-            float_precision=float_precision,
-        )
+        self.view.load_data(path_or_df, hide_columns=hide_columns,
+                            float_precision=float_precision, )
 
     def clear(self) -> None:
         """Clear the table."""

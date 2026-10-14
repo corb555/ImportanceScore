@@ -8,7 +8,6 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QSyntaxHighlighter, QTextCharFormat
 from PySide6.QtWidgets import QPlainTextEdit
 
-
 MISSING_SPACE_AFTER_COLON_RE = re.compile(r":[^\s#]")
 COMMENT_RE = re.compile(r"\s#")
 

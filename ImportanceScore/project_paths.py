@@ -27,7 +27,7 @@ class ProjectPaths:
     FEATURES_SUFFIX = "_features.csv"
     TARGETS_SUFFIX = "_targets.csv"
     MODEL_CONFIG_SUFFIX = "_model.yml"
-    CLASSIFICATION_SUFFIX = "_classification.yml"
+    FEATURES_CONFIG_SUFFIX = "_features.yml"
     SCORE_SUFFIX = "_score.csv"
     EXPLAIN_SUFFIX = "_explain.csv"
     MODEL_ARTIFACT_SUFFIX = "_model.joblib"
@@ -61,9 +61,9 @@ class ProjectPaths:
         return self.config_dir / f"{self.category}{self.MODEL_CONFIG_SUFFIX}"
 
     @property
-    def classification_config(self) -> Path:
+    def features_config(self) -> Path:
         """Path to the classification/WLM coefficients YAML file."""
-        return self.config_dir / f"{self.category}{self.CLASSIFICATION_SUFFIX}"
+        return self.config_dir / f"{self.category}{self.FEATURES_CONFIG_SUFFIX}"
 
     @property
     def features(self) -> Path:

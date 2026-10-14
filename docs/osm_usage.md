@@ -1,9 +1,11 @@
-
 # Map Label Density
 
-A critical part of map design is deciding **which labels appear at each zoom level** and **how densely they are displayed**. Standard labeling systems usually prevent overlapping labels, but they provide limited control over which items are shown in the first place and how much spacing should exist between them.
+A critical part of map design is deciding **which labels appear at each zoom level** and **how densely they are
+displayed**. Standard labeling systems usually prevent overlapping labels, but they provide limited control over which
+items are shown in the first place and how much spacing should exist between them.
 
-This system adds that control by combining **importance scoring**, **tier assignment**, and **separation filtering** so that the most important items are shown first and label density stays appropriate for each zoom level.
+This system adds that control by combining **importance scoring**, **tier assignment**, and **separation filtering** so
+that the most important items are shown first and label density stays appropriate for each zoom level.
 
 ## Why the Process Has Multiple Steps
 
@@ -19,7 +21,8 @@ Because those are different problems, the workflow is split into three steps.
 
 Each item first receives a **raw score** based on weighted attributes for its category.
 
-This score is category-specific. A `peaks` score is not meant to be directly compared with a `placenames` score, because each category uses different attributes and weighting logic.
+This score is category-specific. A `peaks` score is not meant to be directly compared with a `placenames` score, because
+each category uses different attributes and weighting logic.
 
 For example, `peaks` might use:
 
@@ -55,17 +58,24 @@ The raw score answers:
 
 The raw score is then converted into a **tier** using percentile thresholds.
 
-This is useful because score distributions differ by category. One category may have a narrow range, while another may be much broader or more skewed. Percentile-based tiers create a stable relative ranking within each category even when the raw scores are on very different scales.
+This is useful because score distributions differ by category. One category may have a narrow range, while another may
+be much broader or more skewed. Percentile-based tiers create a stable relative ranking within each category even when
+the raw scores are on very different scales.
 
-This step also enforces **separation distance**. If an item is too close to a more important item for its assigned tier, it is demoted until it fits the spacing allowed for that level.
+This step also enforces **separation distance**. If an item is too close to a more important item for its assigned tier,
+it is demoted until it fits the spacing allowed for that level.
 
-The Importance Rank system uses a **fine-grained internal tier ladder**, and intermediate values may be interpolated between configured tier levels. This allows the filtering system to make more precise density decisions than the final map styling layer.
+The Importance Rank system uses a **fine-grained internal tier ladder**, and intermediate values may be interpolated
+between configured tier levels. This allows the filtering system to make more precise density decisions than the final
+map styling layer.
 
 ### 3. Store the Tier in PMTiles for GL JS Styling
 
-The final tier is then written into the  data used by GL JS. Because the generic Importance Rank system uses the term tier while GL JS 
- conventionally uses rank, the ranking system writes its final tier assignment into the PMTiles rank attribute, so the two are the same 
- value.
+The final tier is then written into the data used by GL JS. Because the generic Importance Rank system uses the term
+tier while GL JS
+conventionally uses rank, the ranking system writes its final tier assignment into the PMTiles rank attribute, so the
+two are the same
+value.
 By the time the data reaches GL JS, the important decisions have already been made:
 
 * items have been scored
@@ -96,13 +106,18 @@ The scoring and tiering are performed separately for each category, such as:
 * POI
 * waterfalls
 
-The separation values are configured in YAML, but in practice they must align with the zoom-dependent label density. The separation config is global and should generally not be modified.
+The separation values are configured in YAML, but in practice they must align with the zoom-dependent label density. The
+separation config is global and should generally not be modified.
 
-> Note: lower numeric rank values are more important. For example, rank `0–9` represents the highest-priority items, while larger values represent lower-priority items that can be shown at denser spacing. Although this can feel reversed at first, it aligns well with standard GL JS style filtering.
+> Note: lower numeric rank values are more important. For example, rank `0–9` represents the highest-priority items,
+> while larger values represent lower-priority items that can be shown at denser spacing. Although this can feel
+> reversed
+> at first, it aligns well with standard GL JS style filtering.
 
 ## GL JS Style
 
-GL JS uses a much smaller number of broad display styles than the internal Importance Rank system. A category might have only 3–5 display styles, such as:
+GL JS uses a much smaller number of broad display styles than the internal Importance Rank system. A category might have
+only 3–5 display styles, such as:
 
 * major
 * regional
@@ -113,10 +128,23 @@ GL JS uses a much smaller number of broad display styles than the internal Impor
 Each style matches a strict `rank` range, usually using a filter of this form:
 
 ```json
-["all", [">=", "rank", 10], ["<", "rank", 20]]
+[
+  "all",
+  [
+    ">=",
+    "rank",
+    10
+  ],
+  [
+    "<",
+    "rank",
+    20
+  ]
+]
 ```
 
-Because the GL JS styles are broader than the internal tier system, a single display style may include **multiple internal separation levels**.
+Because the GL JS styles are broader than the internal tier system, a single display style may include **multiple
+internal separation levels**.
 
 A style layer typically defines:
 
@@ -124,7 +152,8 @@ A style layer typically defines:
 * a `minzoom`
 * label styling appropriate to that importance level
 
-Spatial separation has already been enforced before rendering. GL JS does not decide spacing directly; it decides **when** a band becomes visible and **how** it looks.
+Spatial separation has already been enforced before rendering. GL JS does not decide spacing directly; it decides **when
+** a band becomes visible and **how** it looks.
 
 ## Example
 
@@ -133,7 +162,7 @@ Spatial separation has already been enforced before rendering. GL JS does not de
 Peaks are typically configured for **high label density**, so more styles appear at lower zoom levels.
 
 | Style           | Rank Range | Minzoom | Separation Levels Included (m) |
-| --------------- | ---------: | ------: | ------------------------------ |
+|-----------------|-----------:|--------:|--------------------------------|
 | `peak-major`    |        0–9 |       7 | 32000, 16000                   |
 | `peak-regional` |      10–19 |       8 | 16000, 8000                    |
 | `peak-local`    |      20–39 |      10 | 8000, 4000                     |
@@ -145,7 +174,7 @@ Peaks are typically configured for **high label density**, so more styles appear
 Placenames are typically configured for **lower label density**, so they appear later or more selectively than peaks.
 
 | Style                | Rank Range | Minzoom | Separation Levels Included (m) |
-| -------------------- | ---------: | ------: | ------------------------------ |
+|----------------------|-----------:|--------:|--------------------------------|
 | `placename-major`    |        0–9 |       8 | 32000, 16000                   |
 | `placename-regional` |      10–19 |       9 | 16000, 8000                    |
 | `placename-local`    |      20–39 |      11 | 8000, 4000                     |
@@ -156,9 +185,11 @@ Placenames are typically configured for **lower label density**, so they appear 
 
 ### 1. `peaks_tiers.yml`
 
-This file defines the percentile thresholds used to assign scored `peaks` items into internal tiers. Higher-priority items receive lower numeric tier values.
+This file defines the percentile thresholds used to assign scored `peaks` items into internal tiers. Higher-priority
+items receive lower numeric tier values.
 
-Items that do not satisfy the required separation distance for their assigned tier may be demoted to a lower-priority tier.
+Items that do not satisfy the required separation distance for their assigned tier may be demoted to a lower-priority
+tier.
 
 ```yaml
 config_type: "GeoTierConfig"
@@ -194,7 +225,9 @@ tiers:
 
 ### 2. `tier_separation.yml`
 
-This file defines the required spatial separation, in meters, for each internal tier. It is shared globally across categories and should generally not be modified unless you are intentionally changing the overall zoom-to-density behavior.
+This file defines the required spatial separation, in meters, for each internal tier. It is shared globally across
+categories and should generally not be modified unless you are intentionally changing the overall zoom-to-density
+behavior.
 
 ```yaml
 config_type: "GeoTierSeparation"
@@ -230,7 +263,8 @@ tiers:
 
 ### 3. `style.json`
 
-The GL JS style uses the PMTiles `rank` field to determine which labels are visible at each zoom level. Each layer usually corresponds to a category/style band and applies a strict range filter, a `minzoom`, and the label styling.
+The GL JS style uses the PMTiles `rank` field to determine which labels are visible at each zoom level. Each layer
+usually corresponds to a category/style band and applies a strict range filter, a `minzoom`, and the label styling.
 
 ```json
 {
@@ -238,16 +272,47 @@ The GL JS style uses the PMTiles `rank` field to determine which labels are visi
     {
       "id": "peak-regional",
       "type": "symbol",
-      "metadata": {"interactive": true},
+      "metadata": {
+        "interactive": true
+      },
       "source": "omt",
       "source-layer": "omt_peak",
       "minzoom": 8,
-      "filter": ["all", [">=", "rank", 10], ["<", "rank", 20]],
+      "filter": [
+        "all",
+        [
+          ">=",
+          "rank",
+          10
+        ],
+        [
+          "<",
+          "rank",
+          20
+        ]
+      ],
       "layout": {
         "text-field": "{name}",
-        "text-font": ["Noto Sans Italic"],
-        "text-size": {"base": 1.2, "stops": [[7, 10], [11, 18]]},
-        "text-offset": [0, 1],
+        "text-font": [
+          "Noto Sans Italic"
+        ],
+        "text-size": {
+          "base": 1.2,
+          "stops": [
+            [
+              7,
+              10
+            ],
+            [
+              11,
+              18
+            ]
+          ]
+        },
+        "text-offset": [
+          0,
+          1
+        ],
         "visibility": "visible"
       },
       "paint": {
@@ -260,17 +325,48 @@ The GL JS style uses the PMTiles `rank` field to determine which labels are visi
     {
       "id": "peak-major",
       "type": "symbol",
-      "metadata": {"interactive": true},
+      "metadata": {
+        "interactive": true
+      },
       "source": "omt",
       "source-layer": "omt_peak",
       "minzoom": 7,
       "maxzoom": 12,
-      "filter": ["all", [">=", "rank", 0], ["<", "rank", 10]],
+      "filter": [
+        "all",
+        [
+          ">=",
+          "rank",
+          0
+        ],
+        [
+          "<",
+          "rank",
+          10
+        ]
+      ],
       "layout": {
         "text-field": "{name}",
-        "text-font": ["Noto Sans Regular"],
-        "text-size": {"base": 1.2, "stops": [[6, 12], [11, 20]]},
-        "text-offset": [0, 1.1],
+        "text-font": [
+          "Noto Sans Regular"
+        ],
+        "text-size": {
+          "base": 1.2,
+          "stops": [
+            [
+              6,
+              12
+            ],
+            [
+              11,
+              20
+            ]
+          ]
+        },
+        "text-offset": [
+          0,
+          1.1
+        ],
         "visibility": "visible"
       },
       "paint": {

@@ -16,19 +16,19 @@ This module is designed to be run as a command-line script.
 """
 
 import argparse
+import logging
 from pathlib import Path
 import sys
 from typing import Dict, Any, Optional
 
+from ImportanceScore.features import FeaturePreprocessor
+from ImportanceScore.manifest import Manifest
+from ImportanceScore.schema import MODEL_CONFIG_SCHEMA
+from ImportanceScore.weighted_linear_model import WeightedLinearModel
 import pandas as pd
 from sklearn.ensemble import IsolationForest
 from sklearn.preprocessing import MinMaxScaler
 from YMLEditor.yaml_reader import ConfigLoader  # Using a generic YAML loader
-
-from ImportanceScore.data_loader import MODEL_CONFIG_SCHEMA
-from ImportanceScore.features import FeaturePreprocessor
-from ImportanceScore.manifest import Manifest
-from ImportanceScore.weighted_linear_model import WeightedLinearModel
 
 # A soft dependency on SHAP is used for model explainability.
 try:
@@ -37,8 +37,9 @@ except ImportError:
     shap = None
 
 # --- Module-level Constants ---
-DEFAULT_SCORE_COLUMN_NAME = "score"
 ROUNDING_PRECISION = 2
+
+LOGGER = logging.getLogger(__name__)
 
 
 class ModelPredictor:
@@ -59,7 +60,8 @@ class ModelPredictor:
 
     def __init__(
             self, category: str, preprocessing_config: Dict[str, Any],
-            output_config: Dict[str, Any], model: Any
+            output_config: Dict[str, Any], model: Any, *,
+            source_config_path: Path | None = None
     ):
         """Initializes the ModelPredictor with separated configurations.
 
@@ -68,24 +70,23 @@ class ModelPredictor:
             preprocessing_config (Dict[str, Any]): Config for the FeaturePreprocessor.
             output_config (Dict[str, Any]): Config for the output stage.
             model (Any): A pre-trained, deserialized model object.
+            source_config_path: YAML file defining preprocessing settings, for diagnostics.
         """
         self.category = category
+        self.source_config_path = source_config_path
         self.preprocessing_config = preprocessing_config
         self.output_config = output_config
         self.model = model
         self.model_name = getattr(self.model, 'model_name', 'Unknown')
-        self.score_column_name = self.output_config.get(
-            "output_score_column", DEFAULT_SCORE_COLUMN_NAME
-        )
+        self.score_column_name = self.output_config["output_score_column"]
 
         self.original_features_df: Optional[pd.DataFrame] = None
         self.preprocessed_features_df: Optional[pd.DataFrame] = None
         self.raw_predictions: Optional[pd.Series] = None
         self.explanation_df: Optional[pd.DataFrame] = None
 
-        self.preprocessor = FeaturePreprocessor(
-            self.preprocessing_config, self.category, self.model_name
-        )
+        self.preprocessor = FeaturePreprocessor(self.preprocessing_config, self.category,
+                                                self.model_name, source_config_path=source_config_path)
 
     def run_predictions(self, features_path: Path) -> None:
         """Loads data, preprocesses features, and generates raw model scores.
@@ -98,14 +99,16 @@ class ModelPredictor:
         Args:
             features_path (Path): The path to the input features CSV file.
         """
-        join_key = self.preprocessing_config.get("join_key", "osm_id")
-        self.original_features_df = pd.read_csv(features_path, dtype={join_key: str})
+        self.features_path = features_path
+        id_column = self.preprocessing_config["id_column"]
+        self.original_features_df = pd.read_csv(features_path, dtype={id_column: str}, )
+        self._validate_input_columns()
 
-        self.preprocessed_features_df, _, _ = self.preprocessor.transform(
-            self.original_features_df, training=False
-        )
+        self.preprocessed_features_df, _, _ = self.preprocessor.transform(self.original_features_df,
+                                                                          training=False)
+        self._validate_model_features()
 
-        print("➡️ Calculating predictions...")
+        LOGGER.info("Calculating predictions")
 
         # --- STAGE 1: Compute Once, Use Twice ---
         # This block  gets both scores and explanations for the WLM
@@ -123,22 +126,77 @@ class ModelPredictor:
         score_min = self.raw_predictions.min()
         score_mean = self.raw_predictions.mean()
         score_max = self.raw_predictions.max()
-        print(
-            f"  ✅ Generated {len(self.raw_predictions)} raw scores. "
-            f"Distribution (min/mean/max): {score_min:.1f} / {score_mean:.1f} / {score_max:.1f}"
+        LOGGER.info("Generated %d raw scores; distribution min/mean/max: %.1f / %.1f / %.1f",
+                    len(self.raw_predictions), score_min, score_mean, score_max, )
+
+    def _validate_input_columns(self) -> None:
+        """Reject missing configured CSV columns before preprocessing or writing files.
+
+        Text-weight sources and output metadata must exist before preprocessing.
+        Null values within an existing column are handled separately.
+        """
+        available = set(self.original_features_df.columns)
+        required = {
+            "id_column": [self.preprocessing_config["id_column"]],
+            "name_column": [self.preprocessing_config["name_column"]],
+            "text_weight_columns": self.preprocessing_config.get("text_weight_columns", []),
+            "output_columns": self.output_config["output_columns"],
+        }
+        missing = {
+            setting: list(dict.fromkeys(column for column in columns
+                                        if column and column not in available))
+            for setting, columns in required.items()
+        }
+        missing = {setting: columns for setting, columns in missing.items() if columns}
+        if not missing:
+            return
+
+        details = "\n".join(
+            f"  {setting}: {', '.join(columns)}" for setting, columns in missing.items()
         )
+        raise ValueError(
+            "Configured source column(s) are missing from the features CSV.\n"
+            f"  Configuration: {self.source_config_path}\n"
+            f"  Features: {self.features_path}\n"
+            f"{details}\n"
+            f"  Available columns: {', '.join(self.original_features_df.columns)}"
+        )
+
+    def _validate_model_features(self) -> None:
+        """Reject missing active WLM inputs after preprocessing and numeric pruning.
+
+        Zero-coefficient features do not affect WLM scores and therefore do not
+        need to survive pruning. An active configured feature always must.
+        """
+        if self.model_name != "WLM":
+            return
+
+        wlm_config = self.preprocessing_config["WeightedLinearModel"]
+        configured_features = wlm_config["features"]
+        missing = [
+            column for column, spec in configured_features.items()
+            if spec["coefficient"] != 0
+            and column not in self.preprocessed_features_df.columns
+        ]
+        if missing:
+            raise ValueError(
+                "Configured WLM feature(s) missing after preprocessing: "
+                f"{', '.join(missing)}\n"
+                f"  Configuration: {self.source_config_path}\n"
+                f"  Features: {self.features_path}\n"
+                "  Check preprocessing transformations, ignored columns, and "
+                "non-numeric inputs.\n"
+                "  Available model columns: "
+                + ", ".join(self.preprocessed_features_df.columns)
+            )
 
     def _validate_predictions(self) -> None:
         """Checks for NaN values in raw predictions and fails fast if they exist."""
         if self.raw_predictions.isnull().any():
             invalid_count = self.raw_predictions.isnull().sum()
-            error_message = f"""
-   ❌ Error: Prediction failed for {invalid_count} item(s).
-      The model produced invalid (NaN) scores. This is caused by unhandled
-      missing values in the input features. Please update the 'fillna'
-      section in '{self.category}_model.yml' to provide a default value.
-    """
-            print(error_message)
+            LOGGER.error("Prediction failed for %d item(s): model produced NaN scores. "
+                         "Update the 'fillna' section in '%s_model.yml' to provide a default "
+                         "value.", invalid_count, self.category, )
             sys.exit(1)
 
     def generate_explanation_report(self, explain_output_path: Path) -> None:
@@ -158,7 +216,7 @@ class ModelPredictor:
         elif shap is not None:
             self._explain_with_shap_library(explain_output_path)
         else:
-            print("   - Skipping SHAP contributions: 'shap' library is not installed.")
+            LOGGER.warning("Skipping SHAP contributions: 'shap' library is not installed")
 
     def find_and_save_anomalies(self, anomaly_output_path: Path) -> None:
         """Finds and saves data anomalies with explanatory Z-scores.
@@ -170,11 +228,11 @@ class ModelPredictor:
         Args:
             anomaly_output_path (Path): The path to save the anomalies CSV file.
         """
-        print("➡️ Finding and explaining potential data anomalies...")
+        LOGGER.info("Finding and explaining potential data anomalies")
 
         features_to_check = self.preprocessed_features_df
         if features_to_check.empty:
-            print(" ⚠️  - Skipping anomaly detection: No data to process.")
+            LOGGER.warning("Skipping anomaly detection: no data to process")
             return
 
         iso_forest = IsolationForest(contamination='auto', random_state=42)
@@ -182,32 +240,29 @@ class ModelPredictor:
         anomaly_indices = [i for i, p in enumerate(predictions) if p == -1]
 
         if not anomaly_indices:
-            print("   - No significant anomalies found.")
+            LOGGER.info("No significant anomalies found")
             return
 
-        print(
-            f"   - Found {len(anomaly_indices)} potential anomalies. Now calculating deviation "
-            f"scores..."
-            )
+        LOGGER.info("Found %d potential anomalies; calculating deviation scores",
+                    len(anomaly_indices), )
 
         # --- Calculate Z-Scores for Explanation ---
         # Combine original and preprocessed data for calculations.
         combined_df_with_duplicates = pd.concat(
-            [self.original_features_df, self.preprocessed_features_df], axis=1
-            )
+            [self.original_features_df, self.preprocessed_features_df], axis=1)
 
         # Use .loc to select unique columns, keeping the LAST occurrence
         # of any duplicates. Add .copy() to create a new, independent DataFrame
         # and prevent the SettingWithCopyWarning.
-        combined_df = combined_df_with_duplicates.loc[:,
-                      ~combined_df_with_duplicates.columns.duplicated(keep='last')].copy()
+        combined_df = combined_df_with_duplicates.loc[
+            :, ~combined_df_with_duplicates.columns.duplicated(keep='last')].copy()
 
         zscore_cols = []
 
         grouping_key = self.anomaly_group_key
 
         if grouping_key and grouping_key in combined_df.columns:
-            print(f"   - Grouping peers by '{grouping_key}' to calculate deviation.")
+            LOGGER.debug("Grouping peers by %r to calculate deviation", grouping_key)
 
             for col in features_to_check.columns:
                 zscore_col_name = f"{col}_zscore"
@@ -215,32 +270,20 @@ class ModelPredictor:
                 group_std = combined_df.groupby(grouping_key)[col].transform('std')
                 # This assignment is now safe because combined_df is explicitly a copy.
                 combined_df[zscore_col_name] = (combined_df[col] - group_mean) / group_std.replace(
-                    0, 1
-                    )
+                    0, 1)
                 zscore_cols.append(zscore_col_name)
         else:
-            # Provide a specific, actionable error message.
-            print("\n  ⚠️  - WARNING: Cannot generate anomaly deviation scores. ")
             if not grouping_key:
-                print(
-                    "      - Reason: The 'anomaly_group_key' is not defined in your model's .yml "
-                    "config file."
-                    )
-                print(
-                    "      - To Fix: Add 'anomaly_group_key: <column_name>' to your config.  This "
-                    "column should include a way to group items (e.g. sub_category)"
-                    )
-            else:  # The key was defined, but the column doesn't exist.
-                print(
-                    f"      - Reason: The specified grouping key '{grouping_key}' was not found "
-                    f"as a column in the input data."
-                    )
-                print(f"      - Available columns are: {list(self.original_features_df.columns)}")
-                print(
-                    f"      - To Fix: Check for a typo or ensure the column '{grouping_key}' is "
-                    f"present in your features CSV."
-                    )
-            print()
+                LOGGER.warning(
+                    "Cannot generate anomaly deviation scores: 'anomaly_group_key' is not "
+                    "defined in the model configuration. Add "
+                    "'anomaly_group_key: <column_name>' using a peer-group column such as "
+                    "'sub_category'.")
+            else:
+                LOGGER.warning(
+                    "Cannot generate anomaly deviation scores: grouping key %r was not found "
+                    "in the input data. Available columns: %s", grouping_key,
+                    list(self.original_features_df.columns), )
 
         # 1. Select the anomalous rows from the original data.
         #    This is still a slice, but we will not modify it directly.
@@ -254,7 +297,7 @@ class ModelPredictor:
             # Create a list of the DataFrames to concatenate side-by-side.
             # Resetting the index on both ensures a clean, unambiguous alignment.
             frames_to_concat = [anomaly_base_df.reset_index(drop=True),
-                anomaly_zscores_df.reset_index(drop=True)]
+                                anomaly_zscores_df.reset_index(drop=True)]
             final_anomaly_df = pd.concat(frames_to_concat, axis=1)
         else:
             # If no z-scores were calculated, the final report is just the base data.
@@ -262,7 +305,7 @@ class ModelPredictor:
             final_anomaly_df = anomaly_base_df.copy()
 
         final_anomaly_df.to_csv(anomaly_output_path, index=False, float_format='%.2f')
-        print(f"✅ Anomalies report saved to {anomaly_output_path}")
+        LOGGER.info("Anomalies report saved to %s", anomaly_output_path)
 
     def _explain_with_native_method(self, output_path: Path) -> None:
         """Generates explanations for models with a built-in method (e.g., WLM)."""
@@ -271,16 +314,13 @@ class ModelPredictor:
         explanation_df = self.explanation_df
 
         if "total_contribution" in explanation_df.columns:
-            explanation_df.rename(
-                columns={"total_contribution": self.score_column_name}, inplace=True
-            )
+            explanation_df.rename(columns={"total_contribution": self.score_column_name},
+                                  inplace=True)
 
-        join_key = self.preprocessing_config.get("join_key", "osm_id")
-        item_name_key = self.preprocessing_config.get("item_name_key", "item_name")
-        metadata_cols = [join_key, item_name_key]
+        id_column = self.preprocessing_config["id_column"]
+        name_column = self.preprocessing_config["name_column"]
+        metadata_cols = [id_column, name_column]
 
-        valid_metadata_cols = [col for col in metadata_cols if
-            col in self.original_features_df.columns]
 
         # Identify all columns that represent a feature's contribution.
         # This includes the individual feature scores (ending in '_X') and the final score.
@@ -292,15 +332,14 @@ class ModelPredictor:
         explanation_df[contribution_cols] = explanation_df[contribution_cols].round(1)
 
         # Join the original metadata with the full explanation table.
-        final_debug_df = self.original_features_df[valid_metadata_cols].join(explanation_df)
+        final_debug_df = self.original_features_df[metadata_cols].join(explanation_df)
         final_debug_df.to_csv(output_path, index=False)
-        print(f"✅ Debug contributions saved to {output_path}")
+        LOGGER.info("Feature contribution report saved to %s", output_path)
 
     def _explain_with_shap_library(self, output_path: Path) -> None:
         """Generates explanations for scikit-learn models using the SHAP library."""
         # TODO: Implement SHAP value computation for scikit-learn models.
-        print(f"   - SHAP explanation for '{self.model_name}' is not yet implemented.")
-        pass
+        LOGGER.warning("SHAP explanation for %r is not yet implemented", self.model_name)
 
     def save_results(self, output_path: Path) -> None:
         """Finalizes and saves the predicted scores to a CSV file.
@@ -312,9 +351,26 @@ class ModelPredictor:
         Args:
             output_path (Path): The path to save the final output CSV.
         """
-        print("➡️ Finalizing output file...")
-        output_columns = self.output_config.get("output_columns", [])
-        output_df = self.original_features_df[output_columns].copy()
+        LOGGER.info("Finalizing output file")
+        output_columns = self.output_config["output_columns"]
+        missing_columns = [column for column in output_columns if
+                           column not in self.original_features_df.columns]
+
+        if missing_columns:
+            available_columns = list(self.original_features_df.columns)
+
+            raise ValueError("Error - configured output column(s) "
+                             f"{missing_columns} are missing from the features file\n '"
+                             f"{self.features_path}'. "
+                             "Update 'output_columns' in the model configuration or restore the "
+                             "missing "
+                             f"column(s).\n Available columns: "
+                             f"{available_columns}")
+
+        try:
+            output_df = self.original_features_df[output_columns].copy()
+        except Exception as exc:
+            raise ValueError(f"Save Results Error. \nColumns: {output_columns}. \nError: {exc}")
 
         final_scores = self.raw_predictions.copy()
 
@@ -322,10 +378,8 @@ class ModelPredictor:
             min_s = scaling_config['min']
             max_s = scaling_config['max']
 
-            print(
-                f"   - Scaling scores to the relative range [{min_s}, {max_s}] per 'scaling' "
-                f"config."
-            )
+            LOGGER.debug("Scaling scores to relative range [%s, %s] per configuration", min_s,
+                         max_s, )
 
             # --- Complex Logic: Handle scaling edge case ---
             # If all scores in the batch are identical, the min-max scaler would
@@ -342,35 +396,35 @@ class ModelPredictor:
         output_df[self.score_column_name] = final_scores.round(ROUNDING_PRECISION)
 
         final_columns = output_columns + [self.score_column_name]
-        print(f"   - Output features: {final_columns}")
+        LOGGER.debug("Output features: %s", final_columns)
         output_df[final_columns].to_csv(output_path, index=False)
-        print(f"✅ Results saved to {output_path}")
+        LOGGER.info("Results saved to %s", output_path)
 
 
 def main() -> None:
     """Orchestration layer: Handles I/O, config, and calls the main pipeline."""
     parser = argparse.ArgumentParser(description="Predict with a trained importance model.")
-    parser.add_argument(
-        "--model", type=Path, required=True, help="Path to the trained model artifact (.joblib)."
-        )
-    parser.add_argument(
-        "--features", type=Path, required=True, help="Path to the input features CSV file."
-        )
-    parser.add_argument(
-        "--config", type=Path, required=True, help="Path to the model configuration YAML file."
-        )
-    parser.add_argument(
-        "--output", type=Path, required=True, help="Path for the output scores CSV file."
-        )
+    parser.add_argument("--model", type=Path, required=True,
+                        help="Path to the trained model artifact (.joblib).")
+    parser.add_argument("--features", type=Path, required=True,
+                        help="Path to the input features CSV file.")
+    parser.add_argument("--config", type=Path, required=True,
+                        help="Path to the model configuration YAML file.")
+    parser.add_argument("--output", type=Path, required=True,
+                        help="Path for the output scores CSV file.")
     parser.add_argument("--category", type=str, required=True, help="Category name (e.g., 'poi').")
-    parser.add_argument(
-        "--explain", action="store_true", help="Generate a feature contribution report."
-        )
+    parser.add_argument("--explain", action="store_true",
+                        help="Generate a feature contribution report.")
     # parser.add_argument("--show-anomalies", action="store_true", help="Generate a report of
     # data anomalies.")
 
-    parser.add_argument("--log-level", type=int, default=4, help="Set log level.")
+    parser.add_argument("-v", "--verbose", action="store_true",
+                        help="Enable verbose debug logging.", )
+
     args = parser.parse_args()
+
+    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
+                        format="%(message)s", )
 
     explain_path = None
     if args.explain:
@@ -396,15 +450,29 @@ def main() -> None:
             if not file_paths[p].exists():
                 raise FileNotFoundError(f"Required file not found: {file_paths[p]}")
 
-        print("➡️ Loading configuration and model artifact...")
         loader = ConfigLoader(MODEL_CONFIG_SCHEMA)
         live_config = loader.read(file_paths["config_path"])
 
         manifest = Manifest()  # Used for loading artifacts
+        required_parameters = ("id_column", "name_column", "output_columns",
+                               "score_key")
+        missing_parameters = [
+            key for key in required_parameters
+            if key not in live_config or live_config[key] is None
+            or (isinstance(live_config[key], str) and not live_config[key].strip())
+        ]
+        if missing_parameters:
+            raise ValueError(
+                f"Missing required model configuration parameter(s) in {args.config}: "
+                + ", ".join(missing_parameters)
+            )
+        if not isinstance(live_config["output_columns"], list):
+            raise ValueError(f"output_columns must be a list in {args.config}")
+
         model = manifest.load_joblib(file_paths["model_path"])
 
     except (FileNotFoundError, ValueError) as e:
-        print(f"   ❌ Error: {e}")
+        LOGGER.error("%s", e)
         sys.exit(1)
 
     # --- STAGE 2: Version Validation ---
@@ -413,45 +481,46 @@ def main() -> None:
         artifact_version = getattr(model, 'version', '0.0')
         current_format_version = WeightedLinearModel.__version__
         if artifact_version != current_format_version:
-            print("\n   ⚠️  --- FORMAT VERSION MISMATCH WARNING ---")
-            print(f"      The model artifact was created with format version {artifact_version},")
-            print(f"      but the current version is  {current_format_version}.")
-            print("      Results may be unexpected. It is highly recommended to")
-            print(f"      re-run 'train_model.py' for the '{args.category}' category.")
-            print("      ----------------------------------\n")
+            LOGGER.warning("Model format version mismatch: artifact=%s, current=%s. "
+                           "Results may be unexpected; retrain the %r model.", artifact_version,
+                           current_format_version, args.category, )
 
     # --- STAGE 3: Create Focused Configuration Objects for Dependency Injection ---
     preprocessing_config = live_config
+    id_column = live_config["id_column"]
+    configured_output_columns = live_config["output_columns"]
+
+    output_columns = [column for column in [id_column, *configured_output_columns] if column]
+    output_columns = list(dict.fromkeys(output_columns))
+
     output_config = {
-        "output_columns": live_config.get("output_columns", []),
-        "scaling": live_config.get("scaling"),
-        "output_score_column": live_config.get("output_score_column", "score")
+        "output_columns": output_columns, "scaling": live_config.get("scaling"),
+        "output_score_column": live_config["score_key"],
     }
 
-    # --- STAGE 4: Print Configuration Summary ---
-    print("\n🔷Score Prediction Configuration:")
-    print(f"   - Category: {args.category}")
-    print(f"   - Model:    {file_paths['model_path']} (Name: {model_name})")
-    print(f"   - Features: {file_paths['features_path']}")
-    print(f"   - Config:   {file_paths['config_path']}")
-    print(f"   - Output:   {file_paths['output_path']}")
+    # --- STAGE 4: Log Configuration Summary ---
+    LOGGER.debug("Score prediction configuration")
+    LOGGER.debug("category=%s", args.category)
+    LOGGER.debug("model_path=%s model_name=%s", file_paths["model_path"], model_name)
+    LOGGER.debug("features_path=%s", file_paths["features_path"])
+    LOGGER.debug("config_path=%s", file_paths["config_path"])
+    LOGGER.debug("output_path=%s", file_paths["output_path"])
     if args.explain:
-        print(f"   - Explain:  {file_paths['explain_path']}")
-
-    print()
+        LOGGER.debug("explain_path=%s", file_paths["explain_path"])
 
     # --- STAGE 5: Instantiate the Predictor and Run the Pipeline ---
     try:
-        predictor = ModelPredictor(args.category, preprocessing_config, output_config, model)
+        predictor = ModelPredictor(args.category, preprocessing_config, output_config, model,
+                                   source_config_path=file_paths["config_path"])
         predictor.run_predictions(file_paths["features_path"])
 
         if args.explain:
             predictor.generate_explanation_report(file_paths["explain_path"])
 
         predictor.save_results(file_paths["output_path"])
-        print("\n✅ Prediction complete.")
+        LOGGER.info("Prediction complete")
     except Exception as e:
-        print(f"\n   ❌ Error: {e}")
+        LOGGER.exception("Prediction failed: %s", e)
         sys.exit(1)
 
 

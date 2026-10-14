@@ -1,20 +1,24 @@
 # train_model.py
 
 import argparse
+import logging
 import os
 from pathlib import Path
 import sys
 from typing import List, Dict
 
+# Assuming these components are in the specified library structure
+from ImportanceScore.data_loader import DataLoader
+from ImportanceScore.features import FeaturePreprocessor
+from ImportanceScore.model import (ImportanceModel, get_model, get_model_type)
+from ImportanceScore.schema import MODEL_CONFIG_SCHEMA
 import joblib
 import numpy as np
 import pandas as pd
 from YMLEditor.yaml_reader import ConfigLoader  # Using a generic YAML loader
 
-# Assuming these components are in the specified library structure
-from ImportanceScore.data_loader import MODEL_CONFIG_SCHEMA, CLASSIFICATION_SCHEMA, DataLoader
-from ImportanceScore.features import FeaturePreprocessor
-from ImportanceScore.model import (ImportanceModel, get_model, get_model_type)
+LOGGER = logging.getLogger(__name__)
+MIN_SAMPLES_FOR_SPLIT = 8
 
 
 def train(
@@ -49,27 +53,23 @@ def train(
         mdl = ImportanceModel(X, y, labeled_mask, model, model_name, original_df=df)
     else:
         # Scikit-learn Regressor or Classifier.
-        print("➡️ Loading and merging features and targets...")
+        LOGGER.info("Loading and merging features and targets")
         loader = DataLoader(config)
-        df = loader.load_and_merge_data(
-            file_paths["features_path"], file_paths["targets_path"]
-        )
+        df = loader.load_and_merge_data(file_paths["features_path"], file_paths["targets_path"])
 
         X, y, labeled_mask = preprocessor.transform(df, training=True)
         num_labeled_samples = labeled_mask.sum()
-        min_samples_for_split = 8
-
-        if num_labeled_samples < min_samples_for_split:
-            print("\n   ❌ Error: Not enough training data to proceed.")
-            print(f"      - Found only {num_labeled_samples} labeled samples.")
-            print(f"      - A minimum of {min_samples_for_split} is required.")
-            print("\n      **ACTION REQUIRED:** Ensure target and feature files can be joined.")
+        if num_labeled_samples < MIN_SAMPLES_FOR_SPLIT:
+            LOGGER.error(
+                "Not enough training data: found %d labeled samples; minimum required is %d. "
+                "Ensure target and feature files can be joined.", num_labeled_samples,
+                MIN_SAMPLES_FOR_SPLIT, )
             sys.exit(1)
 
-        print(f"  ✅ Found {num_labeled_samples} labeled samples for training.")
+        LOGGER.info("Found %d labeled samples for training", num_labeled_samples)
         warn_unused_one_hot_columns(X, labeled_mask, preprocessor.one_hot_column_names)
 
-        print("➡️ Training supervised model...")
+        LOGGER.info("Training supervised model")
         model = get_model(model_name, config=config)
         mdl = ImportanceModel(X, y, labeled_mask, model, model_name, original_df=df)
 
@@ -115,32 +115,29 @@ def quality_indicator(metric: str, value: float, thresholds: dict) -> tuple[str,
         return quality_levels[3]
 
 
-def display_results(results: Dict, thresholds: Dict):
-    """Prints a formatted summary of the model evaluation results."""
-    print("\n*️⃣ Evaluation Results:")
+def display_results(results: Dict, thresholds: Dict) -> None:
+    """Logs a formatted summary of model evaluation results."""
+    LOGGER.info("Evaluation results")
     model_name = list(results.keys())[0]
     res = results[model_name]
 
     if not res:
-        print("  No evaluation results were generated.")
+        LOGGER.info("No evaluation results were generated")
         return
 
-    print(f"\n  Model: {model_name}")
+    LOGGER.info("Model: %s", model_name)
     for name in ["MSE", "MAE", "R2", "ACCURACY"]:
         key = name.lower()
         if key in res:
             val = res[key]
             emoji, label = quality_indicator(key, val, thresholds)
-            print(f"   {name:<8}: {val:>8.3f}  - {emoji} {label}")
+            LOGGER.info("%s: %.3f - %s %s", name, val, emoji, label)
 
     if "report" in res:
         for label, metrics in res["report"].items():
             if label.isdigit():
-                print(
-                    f"     Class {label}: P={metrics['precision']:.2f}, "
-                    f"R={metrics['recall']:.2f}, F1={metrics['f1-score']:.2f}"
-                )
-    print()
+                LOGGER.info("Class %s: P=%.2f, R=%.2f, F1=%.2f", label, metrics["precision"],
+                            metrics["recall"], metrics["f1-score"], )
 
 
 def warn_unused_one_hot_columns(
@@ -152,28 +149,29 @@ def warn_unused_one_hot_columns(
     training_data = X.loc[labeled_mask, one_hot_column_names]
     unused_columns = training_data.columns[training_data.sum() == 0].tolist()
     if unused_columns:
-        print("⚠️ Warning: The following one-hot encoded columns had no training samples:")
-        for col in unused_columns:
-            print(f"   ⛔ {col}")
+        LOGGER.warning("One-hot encoded columns have no training samples: %s",
+                       ", ".join(unused_columns), )
 
 
 def main():
     """Orchestrates the model training process."""
     parser = argparse.ArgumentParser(
-        description="Train an importance model with explicit file paths."
-    )
+        description="Train an importance model with explicit file paths.")
     parser.add_argument("--features", type=Path, required=True, help="Path to features CSV file.")
-    parser.add_argument(
-        "--targets", type=Path, help="Path to targets CSV file (required for non-WLM models)."
-        )
+    parser.add_argument("--targets", type=Path,
+                        help="Path to targets CSV file (required for non-WLM models).")
     parser.add_argument("--config", type=Path, required=True, help="Path to model config YAML.")
     parser.add_argument("--wlm-config", type=Path, help="Path to WLM YAML config.")
-    parser.add_argument(
-        "--output", type=Path, required=True, help="Path to save the trained model file."
-        )
+    parser.add_argument("--output", type=Path, required=True,
+                        help="Path to save the trained model file.")
     parser.add_argument("--category", type=str, required=True, help="Category name (e.g., 'poi').")
-    parser.add_argument("--log-level", type=int, default=4, help="Set log level.")
+    parser.add_argument("-v", "--verbose", action="store_true",
+                        help="Enable verbose debug logging.", )
+
     args = parser.parse_args()
+
+    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
+                        format="%(message)s", )
 
     file_paths = {
         "features_path": args.features, "targets_path": args.targets,
@@ -181,16 +179,14 @@ def main():
         "output_path": args.output,
     }
 
-    print("\n🔷Training Configuration")
+    LOGGER.debug("Training configuration")
     for name, path in file_paths.items():
-        if path:  # Only print paths that were provided
+        if path:
             path.parent.mkdir(parents=True, exist_ok=True)
-            if name != "output_path":
-                status = "✅" if path.exists() else "❌ (Not Found!)"
+            if name != "output_path" and not path.exists():
+                LOGGER.warning("Configured path does not exist: %s=%s", name, path)
             else:
-                status = ""
-            print(f"  - {name:<18}: {path} {status}")
-    print()
+                LOGGER.debug("%s=%s", name, path)
 
     try:
         loader = ConfigLoader(MODEL_CONFIG_SCHEMA)
@@ -204,44 +200,41 @@ def main():
         if get_model_type(model_name) == "rule_based":
             # ---  the "training" for WLM is simply to copy pre-configured weights into the model
             # ---
-            print(f"➡️ Building rule-based model: {model_name}")
+            LOGGER.info("Building rule-based model: %s", model_name)
             if not file_paths["wlm_config_path"]:
                 raise ValueError("--wlm-config is required for WLM models.")
             file_paths["targets_path"].parent.mkdir(parents=True, exist_ok=True)
             file_paths["targets_path"].touch()
 
-            print(f"   - Loading WLM weights from: {file_paths['wlm_config_path']}")
-            loader = ConfigLoader(CLASSIFICATION_SCHEMA)
-            class_config = loader.read(file_paths["wlm_config_path"])
+            LOGGER.debug("Loading WLM weights from: %s", file_paths["wlm_config_path"])
 
             # Instantiate the model directly from the configs
-            model = get_model(model_name, config=model_config, weights=class_config)
+            model = get_model(model_name, config=model_config)
 
             save_path = file_paths["output_path"]
             os.makedirs(os.path.dirname(save_path), exist_ok=True)
             joblib.dump(model, save_path)
-            print(f"✅ Model saved to {save_path}")
-
-            print("✅ WLM train complete.")
+            LOGGER.info("Model saved to %s", save_path)
+            LOGGER.info("WLM training complete")
             # We are done, exit.
             sys.exit(0)
 
     except (FileNotFoundError, ValueError) as e:
-        print(f"❌ Configuration Error: {e}")
+        LOGGER.error("Configuration error: %s", e)
         sys.exit(1)
 
-    print(f"➡️ Training with model: {model_name}")
+    LOGGER.info("Training with model: %s", model_name)
     if get_model_type(model_name) == "rule_based":
-        print("   (WLM training just validates data)")
+        LOGGER.debug("WLM training only validates data")
 
     all_results = {}
-    result, thresholds = train(
-        args.category, model_name, model_config, class_config, file_paths
-    )
+
+    result, thresholds = train(category=args.category, model_name=model_name, config=model_config,
+                               wlm_config=class_config, file_paths=file_paths)
     all_results[model_name] = result
 
     display_results(all_results, thresholds)
-    print("Done")
+    LOGGER.info("Training complete")
 
 
 if __name__ == "__main__":

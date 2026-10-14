@@ -6,10 +6,9 @@ files used for this build.  That list can be committed to git to archive this bu
 from pathlib import Path
 from typing import Set, Dict, Any
 
+from ImportanceScore.project_paths import ProjectPaths
 import joblib
 from YMLEditor.yaml_reader import ConfigLoader
-
-from ImportanceScore.project_paths import ProjectPaths
 
 
 class Manifest:
@@ -43,10 +42,8 @@ class Manifest:
     def load_joblib(self, model_path):
         self._add_file(model_path)
         if not model_path.is_file():
-            raise FileNotFoundError(
-                f"Model artifact not found at '{model_path}'. "
-                "Please run train_model.py to create it."
-            )
+            raise FileNotFoundError(f"Model artifact not found at '{model_path}'. "
+                                    "Please run train_model.py to create it.")
         try:
             job = joblib.load(model_path)
         except Exception as e:
@@ -70,8 +67,6 @@ class Manifest:
         with open(paths.manifest, 'w') as f:
             for file_path in sorted(list(self._file_list)):
                 f.write(f"{file_path}\n")
-
-        print(f"✅ Build Manifest saved to {paths.manifest}.")
 
     def _add_file(self, path: Path):
         """Adds a file  to be included in the manifest."""

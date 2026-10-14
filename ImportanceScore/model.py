@@ -1,7 +1,8 @@
+import logging
 import os
 from pathlib import Path
-import sys
 
+from ImportanceScore.weighted_linear_model import WeightedLinearModel
 import joblib
 from joblib import dump
 import matplotlib.pyplot as plt
@@ -15,7 +16,7 @@ from sklearn.metrics import (mean_squared_error, mean_absolute_error, r2_score, 
 from sklearn.model_selection import StratifiedShuffleSplit, train_test_split
 from sklearn.svm import SVC, SVR
 
-from ImportanceScore.weighted_linear_model import WeightedLinearModel
+LOGGER = logging.getLogger(__name__)
 
 
 class ImportanceModel:
@@ -30,8 +31,7 @@ class ImportanceModel:
         # Extract feature names from DataFrame
         self.feature_names = X.columns.tolist() if isinstance(X, pd.DataFrame) else [f"f{i}" for i
                                                                                      in range(
-                X.shape[1]
-            )]
+                X.shape[1])]
 
     def evaluate(self, save_path=None, display_plots=True):
         """
@@ -54,7 +54,7 @@ class ImportanceModel:
             if save_path:
                 dump(self.model, save_path)
                 if getattr(self.model, "verbose", False):
-                    print(f"💾 Rule-based model saved to: {save_path}")
+                    LOGGER.info("Rule-based model saved to %s", save_path)
             return result
 
         # Supervised training
@@ -80,32 +80,29 @@ class ImportanceModel:
                 meta_cols = ["osm_id", "item_name"]
                 meta_df = self.original_df.loc[X_test.index, meta_cols]
                 error_df = pd.concat(
-                    [meta_df.reset_index(drop=True), error_df.reset_index(drop=True)], axis=1
-                )
+                    [meta_df.reset_index(drop=True), error_df.reset_index(drop=True)], axis=1)
 
             top_errors = error_df.sort_values("error", ascending=False).head(30)
             top_errors.to_csv("logs/top_errors.csv", index=False)
-            print("📄 Saved top 30 prediction errors to logs/top_errors.csv")
-        except Exception as e:
-            print(f"⚠️ Failed to save top_errors.csv: {e}")
+            LOGGER.info("Saved top 30 prediction errors to logs/top_errors.csv")
+        except Exception as exc:
+            LOGGER.warning("Failed to save top_errors.csv: %s", exc)
 
         # Feature importance output
         if hasattr(self.model, "feature_importances_"):
-            print("\n📊 Feature Importance:")
-            feature_names = getattr(
-                self, "feature_names", [f"f{i}" for i in range(len(self.X.columns))]
-            )
+            feature_names = getattr(self, "feature_names",
+                                    [f"f{i}" for i in range(len(self.X.columns))])
             importances = self.model.feature_importances_
+            LOGGER.debug("Feature importance")
             for name, score in sorted(zip(feature_names, importances), key=lambda x: -x[1]):
-                print(f"  {name:<20} {score:.3f}")
-            print()
+                LOGGER.debug("%-20s %.3f", name, score)
 
             # if display_plots:  #    self._plot_feature_importance(True, "logs/importance.png")
 
         if save_path:
             os.makedirs(os.path.dirname(save_path), exist_ok=True)
             joblib.dump(self.model, save_path)
-            print(f"✅ Model saved to {save_path}")
+            LOGGER.info("Model saved to %s", save_path)
 
         return results
 
@@ -192,57 +189,74 @@ def get_model_choices(task_type: str = "all"):
             task_type == "all" or meta["task"] == task_type]
 
 
-def get_model(model_name: str, config: dict = None, weights: dict = None):
+def get_model(model_name: str, config: dict = None):
     """
-    Acts as a factory to construct and return a model instance.
-    It correctly injects all necessary parameters from the configuration files.
+    Construct and return the configured importance model.
+
+    Common preprocessing and model-selection settings live at the top level of
+    ``model.yml``. Model-specific settings live under the block named for the
+    selected model, for example::
+
+        model: WLM
+        base_score_column: sub_category_score
+
+        WeightedLinearModel:
+          features:
+            sub_category_score:
+              mode: value
+              coefficient: 1.0
+            article_length:
+              mode: value
+              coefficient: 0.0002
+
+    This keeps preprocessing identical when switching between WLM, RFR, or other
+    predictors while isolating model-specific parameters in one place.
     """
     if model_name not in MODEL_REGISTRY:
         raise ValueError(f"Invalid model '{model_name}'. Choose from: {get_model_choices('all')}")
 
+    config = config or {}
     model_info = MODEL_REGISTRY[model_name]
     model_class = model_info["class"]
-    model_instance = None
 
     try:
         if model_name == "WLM":
-            config = config or {}
-            weights = weights or {}
+            wlm_config = config.get("WeightedLinearModel") or {}
+            feature_weights = wlm_config.get("features")
 
-            base_score_column = config.get('base_score_column')
-            feature_weights = weights.get('features')
+            if not isinstance(feature_weights, dict) or not feature_weights:
+                raise ValueError("WLM model config requires a non-empty 'WeightedLinearModel.features' mapping")
 
-            # Read the 'intercept' from the model config, defaulting to 0.0.
-            intercept_value = config.get('intercept', 0.0)
-
-            model_instance = model_class(
-                feature_coefficients=feature_weights,  # Renamed for clarity
-                base_score_column=base_score_column, intercept=intercept_value,
-                # Pass the intercept here
-                max_contribution=config.get("max_contribution"), verbose=config.get("verbose", True)
-            )
+            model_instance = model_class(feature_coefficients=feature_weights,
+                                         base_score_column=config.get("base_score_column"),
+                                         intercept=wlm_config.get("intercept", 0.0),
+                                         max_contribution=wlm_config.get("max_contribution"),
+                                         verbose=wlm_config.get("verbose",
+                                                                config.get("verbose", True)), )
         else:
             default_params = model_info.get("params", {})
-            model_instance = model_class(**default_params)
+            model_specific_config = config.get(model_name.lower()) or {}
+            params = {**default_params, **model_specific_config}
+            model_instance = model_class(**params)
 
-        # Consistently attach the metadata to the instance after creation.
-        setattr(model_instance, 'model_name', model_name)
+        # Consistently attach metadata after construction.
+        setattr(model_instance, "model_name", model_name)
 
-        # Add version number
-        model_version = getattr(model_class, '__version__', '0.0')  # Default for sklearn models
-        setattr(model_instance, 'version', model_version)
+        # sklearn estimators do not expose a class version; retain the existing
+        # ImportanceScore metadata convention for custom models.
+        model_version = getattr(model_class, "__version__", "0.0")
+        setattr(model_instance, "version", model_version)
         return model_instance
 
-    except (ValueError, TypeError) as e:
-        print(f"   ❌ Error: Failed to initialize model '{model_name}'. {e}")
-        sys.exit(1)
+    except (ValueError, TypeError) as exc:
+        LOGGER.error("Failed to initialize model %r: %s", model_name, exc)
+        raise
 
 
 def get_model_type(model_name: str):
     if model_name not in MODEL_REGISTRY:
         raise ValueError(
-            f"Invalid model name '{model_name}'. Choose from: {get_model_choices('all')}"
-        )
+            f"Invalid model name '{model_name}'. Choose from: {get_model_choices('all')}")
     return MODEL_REGISTRY[model_name]["task"]
 
 

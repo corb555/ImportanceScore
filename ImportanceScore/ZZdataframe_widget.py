@@ -1,12 +1,11 @@
 from pathlib import Path
 from typing import List, Optional, Union
 
+from ImportanceScore.dataframe_view import DataFrameView
 import pandas as pd
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout,
-                               QLineEdit, QPushButton, QLabel, QMessageBox)
-
-from ImportanceScore.dataframe_view import DataFrameView
+from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLineEdit, QPushButton, QLabel,
+                               QMessageBox)
 
 
 class DataFrameWidget(QWidget):
@@ -39,8 +38,7 @@ class DataFrameWidget(QWidget):
         self.search_status_label = QLabel("0/0")
         self.search_status_label.setMinimumWidth(48)
         self.search_status_label.setAlignment(
-            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-        )
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
         self.search_layout.addWidget(QLabel("Find:"))
         self.search_layout.addWidget(self.search_input)
@@ -52,11 +50,8 @@ class DataFrameWidget(QWidget):
         layout.addLayout(self.search_layout)
 
     def load(
-        self,
-        path_or_df: Union[pd.DataFrame, str, Path],
-        hide_columns: Optional[List[str]] = None,
-        float_precision: int = 4,
-    ) -> None:
+            self, path_or_df: Union[pd.DataFrame, str, Path],
+            hide_columns: Optional[List[str]] = None, float_precision: int = 4, ) -> None:
         """Load data into the table.
 
         Args:
@@ -64,11 +59,8 @@ class DataFrameWidget(QWidget):
             hide_columns: Optional list of columns to hide.
             float_precision: Number of decimal places for float values.
         """
-        self.view.load_data(
-            path_or_df,
-            hide_columns=hide_columns,
-            float_precision=float_precision,
-        )
+        self.view.load_data(path_or_df, hide_columns=hide_columns,
+                            float_precision=float_precision, )
 
     def clear(self) -> None:
         """Clear the table."""

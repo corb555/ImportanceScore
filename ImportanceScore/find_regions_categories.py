@@ -28,7 +28,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Sequence
 
-
 DEFAULT_IGNORE_FOLDERS: tuple[str, ...] = ("logs", "markers")
 INTERIM_DIR_NAME = "interim"
 MIN_REQUIRED_TOKENS = 2
@@ -51,9 +50,7 @@ class BuildScanResult:
 
 
 def find_regions_and_categories(
-    build_dir: str | Path,
-    ignore_folders: Sequence[str] | None = None,
-) -> BuildScanResult:
+        build_dir: str | Path, ignore_folders: Sequence[str] | None = None, ) -> BuildScanResult:
     """Discover regions and global categories from a build directory tree.
 
     The function only inspects immediate child directories of ``build_dir`` to
@@ -84,10 +81,7 @@ def find_regions_and_categories(
     regions = _find_regions(build_path, ignored)
     categories = _find_categories(build_path, regions)
 
-    return BuildScanResult(
-        regions=sorted(regions),
-        categories=sorted(categories),
-    )
+    return BuildScanResult(regions=sorted(regions), categories=sorted(categories), )
 
 
 def _validate_build_dir(build_path: Path) -> None:
@@ -101,7 +95,9 @@ def _validate_build_dir(build_path: Path) -> None:
         NotADirectoryError: If the path exists but is not a directory.
     """
     if not build_path.exists():
-        raise FileNotFoundError(f"Build directory does not exist: '{build_path}'.\nThere should be a 'build' directory and a 'config' directory")
+        raise FileNotFoundError(
+            f"Build directory does not exist: '{build_path}'.\nThere should be a 'build' "
+            f"directory and a 'config' directory")
 
     if not build_path.is_dir():
         raise NotADirectoryError(f"Build path is not a directory: {build_path}")
@@ -118,11 +114,8 @@ def _find_regions(build_path: Path, ignore_folders: set[str]) -> list[str]:
         A list of discovered region names. Ordering is filesystem-dependent;
         callers should sort if deterministic output is required.
     """
-    return [
-        child.name
-        for child in build_path.iterdir()
-        if child.is_dir() and child.name not in ignore_folders
-    ]
+    return [child.name for child in build_path.iterdir() if
+            child.is_dir() and child.name not in ignore_folders]
 
 
 def _find_categories(build_path: Path, regions: Iterable[str]) -> set[str]:
@@ -160,8 +153,4 @@ def _find_categories(build_path: Path, regions: Iterable[str]) -> set[str]:
     return categories
 
 
-__all__ = [
-    "BuildScanResult",
-    "DEFAULT_IGNORE_FOLDERS",
-    "find_regions_and_categories",
-]
+__all__ = ["BuildScanResult", "DEFAULT_IGNORE_FOLDERS", "find_regions_and_categories", ]

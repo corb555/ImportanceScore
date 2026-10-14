@@ -2,9 +2,8 @@
 
 import sys
 
-import pandas as pd
-
 from ImportanceScore.model import get_target_column
+import pandas as pd
 
 
 class DataLoader:
@@ -70,14 +69,11 @@ class DataLoader:
         """
         required_final_cols = [self.id_column, self.name_key, self.target_column]
 
-        df_features = self._safe_read_csv(
-            features_path, dtype={self.id_column: str}, required_cols=[self.id_column],
-            label="Features CSV"
-        )
-        df_targets = self._safe_read_csv(
-            targets_path, dtype={self.id_column: str},
-            required_cols=[self.id_column, self.target_column], label="Targets CSV"
-        )
+        df_features = self._safe_read_csv(features_path, dtype={self.id_column: str},
+                                          required_cols=[self.id_column], label="Features CSV")
+        df_targets = self._safe_read_csv(targets_path, dtype={self.id_column: str},
+                                         required_cols=[self.id_column, self.target_column],
+                                         label="Targets CSV")
 
         try:
             if self.name_key in df_targets.columns:
@@ -94,105 +90,3 @@ class DataLoader:
         except Exception as e:
             print(f"Error loading data: {e}")
             sys.exit(1)
-
-
-# Schema for Model config
-MODEL_CONFIG_SCHEMA = {
-    'config_type': {'type': 'string', 'required': True, 'allowed': ["ModelConfig"]},
-    'anomaly_group_key': {'type': 'string', 'required': False}, 'model': {
-        'type': 'string', 'required': True,
-        'allowed': ['WLM', 'RFR', 'GBT', 'LOGR', 'SVM', 'SVR', 'LR']
-    }, 'id_column': {'type': 'string', 'required': True},
-    'name_column': {'type': 'string', 'required': True},
-    'regressor_target': {'type': 'string', 'required': True},
-    'base_score_column': {'type': 'string', 'required': False},
-
-    'scaling': {
-        'type': 'dict', 'required': False, 'schema': {
-            'min': {'type': 'number', 'required': True},
-            'max': {'type': 'number', 'required': True},
-        }
-    },
-
-    'text_weight_columns': {
-        'type': 'list', 'schema': {'type': 'string'}, 'required': False, 'default': []
-    }, 'one_hot_columns': {
-        'type': 'list', 'schema': {'type': 'string'}, 'required': False, 'default': []
-    }, 'fillna': {
-        'type': 'dict', 'required': False, 'valuesrules': {'type': ['number', 'string', 'boolean']}
-    }, 'conditional_adjustment': {
-        'type': 'dict', 'required': False, 'default': {}
-    }, 'ignore_columns': {
-        'type': 'list', 'schema': {'type': 'string'}, 'required': False, 'default': []
-    }, 'output_columns': {
-        'type': 'list', 'schema': {'type': 'string'}, 'required': True
-    },
-
-    'feature_interactions': {
-        'type': 'list', 'required': False, 'schema': {
-            'type': 'dict', 'schema': {
-                'output_column': {'type': 'string', 'required': True},
-                'input_columns': {'type': 'list', 'schema': {'type': 'string'}, 'required': True},
-                'method': {'type': 'string', 'allowed': ['logical_or'], 'required': True}
-            }
-        }
-    },
-
-    #  clip_outliers
-    'clip_outliers': {
-        'type': 'dict', 'required': False, 'valuesrules': {
-            'type': 'dict', 'schema': {
-                'method': {'type': 'string', 'allowed': ['IQR', 'threshold'], 'required': True},
-
-                # Parameters for the 'IQR' method
-                'factor': {'type': 'number', 'required': False, 'default': 1.5},
-
-                # Parameters for the new 'threshold' method
-                'min': {'type': 'number', 'required': False},
-                'max': {'type': 'number', 'required': False},
-            }
-        }
-    },
-
-    #  scaler section
-    'scaler': {
-        'type': 'dict', 'required': False, 'valuesrules': {
-            'type': 'string',
-            'allowed': ['standard', 'minmax', 'robust', 'power', 'sublinear', 'quantile', 'none']
-        }
-    },
-
-    'smoothing': {
-        'type': 'dict', 'required': False, 'schema': {
-            'method': {'type': 'string', 'allowed': ['sigmoid', 'none'], 'required': True},
-            'midpoint': {'type': 'number', 'required': False},
-            'steepness': {'type': 'number', 'required': False}
-        }
-    }
-}
-
-CLASSIFICATION_SCHEMA = {
-    'config_type': {'type': 'string', 'required': True, 'allowed': ["Classification"]},
-    'keys': {'type': 'dict', 'required': True}, 'output_tag': {'type': 'string', 'required': True},
-    'score_key': {'type': 'string', 'required': True},
-    'style': {'type': 'string', 'required': False}, 'features': {'type': 'list', 'required': True},
-    'require_name': {
-        'type': 'boolean', 'required': False,  # It's an optional setting
-        'default': True  # A sensible default: usually we want named features
-    },
-
-    'debug_ids': {
-        'type': 'list', 'schema': {'type': 'integer'},  # assuming node_row IDs are integers
-        'required': False,
-    },
-
-    'enrichment': {
-        'type': 'list', 'required': False, 'schema': {
-            'type': 'dict', 'schema': {
-                'file_suffix': {'type': 'string', 'required': True}, 'columns': {
-                    'type': 'list', 'required': True, 'schema': {'type': 'string'}
-                }
-            }
-        }
-    },
-}
