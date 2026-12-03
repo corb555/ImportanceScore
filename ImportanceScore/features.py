@@ -40,50 +40,49 @@ class FeaturePreprocessor:
                                ("fillna", lambda df, cfg, log: transformations.apply_fillna(df, cfg,
                                                                                             [self.target_col_name],
                                                                                             log,
-                                                                                            self.category)),
-                               ("text_weight_columns",
-                                lambda df, cfg, log: transformations.apply_text_weight_scoring(df, {
-                                    "columns": cfg
-                                }, self.category, log, source_config_path=self.source_config_path)), ("conditional_adjustment",
+                                                                                            self.category)), ("conditional_adjustment",
                                                           transformations.apply_conditional_adjustment), ]
 
     def transform(
             self, raw_dataframe: pd.DataFrame, training: bool = True
     ) -> Tuple[pd.DataFrame, pd.Series, pd.Series]:
-        """Executes the full preprocessing pipeline in the correct order."""
+        """Execute configured preprocessing and return the model feature matrix.
+
+        Validation errors propagate to the calling application, which is
+        responsible for logging failures and presenting diagnostics.
+        """
         self.logger.info("Preprocessing features")
         self.logger.debug("Input records: %d", len(raw_dataframe))
 
-        try:
-            processed_df = raw_dataframe.copy()
+        processed_df = raw_dataframe.copy()
 
-            # --- Step 1: Handle the special case of one-hot encoding first ---
-            one_hot_config = {"columns": self.config.get("one_hot_columns", [])}
-            processed_df, self.one_hot_column_names = transformations.apply_one_hot_encoding(
-                processed_df, one_hot_config, self.logger)
+        # Step 1: One-hot encoding.
+        one_hot_config = {"columns": self.config.get("one_hot_columns", [])}
+        processed_df, self.one_hot_column_names = transformations.apply_one_hot_encoding(
+            processed_df, one_hot_config, self.logger
+        )
 
-            # --- Step 2: Run the rest of the data-driven pipeline ---
-            for config_key, transform_func in self.pipeline_steps:
-                step_config = self.config.get(config_key, {})
-                processed_df = transform_func(processed_df, step_config, self.logger)
+        # Step 2: Configured transformations.
+        for config_key, transform_func in self.pipeline_steps:
+            step_config = self.config.get(config_key, {})
+            processed_df = transform_func(processed_df, step_config, self.logger)
 
-            # --- Step 3: Post-Transformation Orchestration ---
-            y, labeled_mask = self._extract_labels(processed_df, training)
-            feature_matrix_X = transformations.prune_columns(
-                processed_df, self.config.get("ignore_columns", []), self.logger)
-            feature_matrix_X = transformations.clip_outliers(feature_matrix_X,
-                                                             self.config.get("clip_outliers", {}),
-                                                             self.logger)
-            feature_matrix_X = transformations.scale_features(feature_matrix_X,
-                                                              self.config.get("scaler", {}),
-                                                              self.logger)
-            transformations.report_feature_coverage(feature_matrix_X, self.logger)
+        # Step 3: Prepare the model matrix.
+        y, labeled_mask = self._extract_labels(processed_df, training)
 
-            return feature_matrix_X, y, labeled_mask
+        feature_matrix_X = transformations.prune_columns(
+            processed_df, self.config.get("ignore_columns", []), self.logger
+        )
+        feature_matrix_X = transformations.clip_outliers(
+            feature_matrix_X, self.config.get("clip_outliers", {}), self.logger
+        )
+        feature_matrix_X = transformations.scale_features(
+            feature_matrix_X, self.config.get("scaler", {}), self.logger
+        )
 
-        except (ValueError, KeyError):
-            self.logger.exception("Feature preprocessing failed")
-            raise
+        transformations.report_feature_coverage(feature_matrix_X, self.logger)
+
+        return feature_matrix_X, y, labeled_mask
 
     # --- Training-label orchestration ---
 

@@ -1,4 +1,4 @@
-"""Read-only ImportanceRank column-lineage diagnostics.
+"""Read-only ImportanceRank pipeline lineage.
 
 Read category YAML and existing features CSV *headers* only; never read LiteBuild
 configuration or run preprocessing. Later-stage availability is a static contract
@@ -7,15 +7,62 @@ assessment, not a guarantee about data values, dtypes, or runtime success.
 from __future__ import annotations
 
 import csv
+from enum import Enum
 from pathlib import Path
 
 import yaml
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QHeaderView, QHBoxLayout, QLabel, QPushButton,
                                 QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 from geo_framework.workspace_tab import WorkspaceTab
 
 
-class DiagnosticsTab(WorkspaceTab):
+class Stage(str, Enum):
+    """Identifiers for successive stages of the column pipeline."""
+
+    FEATURES = "features"
+    PREDICTION = "prediction"
+    ONE_HOT = "one_hot"
+    INTERACTIONS = "interactions"
+    DERIVED = "derived"
+    FILL_NA = "fill_na"
+    TEXT_WEIGHTING = "text_weighting"
+    CONDITIONAL = "conditional"
+    PRUNING = "pruning"
+    CLIPPING = "clipping"
+    SCALING = "scaling"
+    WLM = "wlm"
+    SCORE_OUTPUT = "score_output"
+    TIERS = "tiers"
+
+
+STAGE_LABELS: dict[Stage, str] = {
+    Stage.FEATURES: "Features CSV",
+    Stage.PREDICTION: "Prediction",
+    Stage.ONE_HOT: "One-hot encoding",
+    Stage.INTERACTIONS: "Feature interactions",
+    Stage.DERIVED: "Derived features",
+    Stage.FILL_NA: "Fill NaNs",
+    Stage.TEXT_WEIGHTING: "Text weighting",
+    Stage.CONDITIONAL: "Conditional adjustment",
+    Stage.PRUNING: "Pruning",
+    Stage.CLIPPING: "Outlier clipping",
+    Stage.SCALING: "Scaling",
+    Stage.WLM: "WLM scoring",
+    Stage.SCORE_OUTPUT: "Score output",
+    Stage.TIERS: "Tier classification",
+}
+
+# The editor describes configuration, not necessarily the producing tool.
+STAGE_EDITORS: dict[Stage, str] = {
+    stage: ("Features" if stage is Stage.FEATURES else
+            "Tiers" if stage is Stage.TIERS else "Model")
+    for stage in Stage
+}
+
+
+class LineageTab(WorkspaceTab):
     """Show configured producers, consumers, and column availability by stage."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -33,21 +80,52 @@ class DiagnosticsTab(WorkspaceTab):
         toolbar.addWidget(self.refresh_button)
         layout.addLayout(toolbar)
 
-        self.table = QTableWidget(0, 5, self)
+        self.table = QTableWidget(0, 6, self)
         self.table.setHorizontalHeaderLabels(
-            ["Stage", "Operation", "Column", "Availability", "Configuration / provenance"])
+            ["Stage", "Operation", "Column", "Availability", "Edit In", "Configuration / provenance"])
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QTableWidget.SelectionMode.ExtendedSelection)
         self.table.setAlternatingRowColors(True)
         self.table.setWordWrap(False)
         self.table.verticalHeader().setVisible(False)
         headers = self.table.horizontalHeader()
         headers.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        headers.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        headers.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
+        # Preserve pipeline order until the user chooses a column to sort.
+        headers.setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
+        self.table.setSortingEnabled(True)
         layout.addWidget(self.table, 1)
+        self._copy_shortcut = QShortcut(QKeySequence.StandardKey.Copy, self.table)
+        self._copy_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self._copy_shortcut.activated.connect(self._copy_selection)
         self.sources = QLabel("Checks are based on configured contracts and CSV headers, not runtime data.")
         self.sources.setWordWrap(True)
         layout.addWidget(self.sources)
+
+    def _copy_selection(self) -> None:
+        """Copy selected diagnostic rows as tab-delimited text.
+
+        Rows retain their current display order and include all six columns,
+        making the result suitable for pasting into a spreadsheet.
+        """
+        selection = self.table.selectionModel()
+        if selection is None:
+            return
+
+        rows = sorted(index.row() for index in selection.selectedRows())
+        if not rows:
+            return
+
+        lines = [
+            "\t".join(
+                self.table.item(row, column).text()
+                if self.table.item(row, column) is not None else ""
+                for column in range(self.table.columnCount())
+            )
+            for row in rows
+        ]
+        QGuiApplication.clipboard().setText("\n".join(lines))
 
     def set_category(self, profile_name: str, files) -> None:
         """Bind resolved ImportanceRank category files, independent of LiteBuild."""
@@ -75,11 +153,18 @@ class DiagnosticsTab(WorkspaceTab):
         except (OSError, UnicodeError, yaml.YAMLError) as exc:
             return {}, str(exc)
 
-    def _add(self, stage: str, operation: str, column: str,
-             availability: str, detail: str) -> None:
+    def _add(self, stage: Stage, operation: str, column: str,
+             availability: str, detail: str, *, edit_in: str | None = None) -> None:
+        """Append a stage reference using one display-label and editor mapping."""
+        if edit_in is None:
+            edit_in = STAGE_EDITORS[stage]
+            # Enrichment inputs are configured in Enrichment rather than Features.
+            if stage is Stage.FEATURES and not detail.startswith("features."):
+                edit_in = "Enrichment"
         row = self.table.rowCount()
         self.table.insertRow(row)
-        for index, value in enumerate((stage, operation, column, availability, detail)):
+        values = (STAGE_LABELS[stage], operation, column, availability, edit_in, detail)
+        for index, value in enumerate(values):
             item = QTableWidgetItem(str(value))
             if index == 3 and availability in ("Missing", "Blocked", "Removed", "Config error"):
                 item.setText(f"⚠ {availability}")
@@ -88,8 +173,12 @@ class DiagnosticsTab(WorkspaceTab):
 
     def refresh(self) -> None:
         """Statically trace configured transformations in execution order."""
+        # Sorting during insertRow/setItem would move partially populated rows.
+        # Restore the user's selected sort only after all rows are complete.
+        self.table.setSortingEnabled(False)
         self.table.setRowCount(0)
         if self._files is None:
+            self.table.setSortingEnabled(True)
             return
 
         configs = {}
@@ -115,7 +204,7 @@ class DiagnosticsTab(WorkspaceTab):
         blocked: set[str] = set()
         removed: set[str] = set()
         missing_sources: set[str] = set()
-        problems: set[tuple[str, str]] = set()
+        problems: set[tuple[Stage, str]] = set()
 
         def state(column: str) -> str:
             if column in blocked:
@@ -128,7 +217,7 @@ class DiagnosticsTab(WorkspaceTab):
                 return "Unknown"
             return "Missing"
 
-        def read(stage: str, operation: str, column: str, detail: str,
+        def read(stage: Stage, operation: str, column: str, detail: str,
                  *, from_csv: bool = False) -> str:
             status = ("Unknown" if actual is None else
                       "Present" if column in original else "Missing") if from_csv else state(column)
@@ -139,7 +228,7 @@ class DiagnosticsTab(WorkspaceTab):
             self._add(stage, operation, column, status, detail)
             return status
 
-        def create(stage: str, column: str, source_ok: bool, detail: str) -> None:
+        def create(stage: Stage, column: str, source_ok: bool, detail: str) -> None:
             if not source_ok:
                 blocked.add(column)
                 available.discard(column)
@@ -153,50 +242,50 @@ class DiagnosticsTab(WorkspaceTab):
                 removed.discard(column)
             self._add(stage, "Writes", column, status, detail)
 
-        def consume_inputs(stage: str, operation: str, columns, detail: str) -> bool:
+        def consume_inputs(stage: Stage, operation: str, columns, detail: str) -> bool:
             checks = [read(stage, operation, c, detail) for c in columns if isinstance(c, str)]
             return all(s not in ("Missing", "Blocked", "Removed") for s in checks)
 
         # Feature-build configuration describes the existing upstream artifact.
         col = features.get("id_column")
         if isinstance(col, str):
-            read("Features CSV", "Identifier", col, "features.id_column", from_csv=True)
+            read(Stage.FEATURES, "Identifier", col, "features.id_column", from_csv=True)
         for enrichment in features.get("enrichment", []):
             if isinstance(enrichment, dict):
                 for col in enrichment.get("columns", []):
                     if isinstance(col, str):
-                        read("Features CSV", "Enriched field", col,
+                        read(Stage.FEATURES, "Enriched field", col,
                              str(enrichment.get("file_suffix", "enrichment")), from_csv=True)
         for entry in features.get("features", []):
             if isinstance(entry, dict):
                 for col, spec in entry.items():
                     mode = spec.get("mode", "unspecified") if isinstance(spec, dict) else "unspecified"
-                    read("Features CSV", "Selected feature", str(col),
+                    read(Stage.FEATURES, "Selected feature", str(col),
                          f"features.features; mode: {mode}", from_csv=True)
 
         # Predict_model checks these *original CSV* columns before preprocessing.
         for key in ("id_column", "name_column"):
             col = model.get(key)
             if isinstance(col, str) and col:
-                read("Prediction input", key, col, f"model.{key}; required in features CSV",
+                read(Stage.PREDICTION, key, col, f"model.{key}",
                      from_csv=True)
             else:
-                self._add("Prediction input", key, f"model.{key}", "Config error",
+                self._add(Stage.PREDICTION, key, f"model.{key}", "Config error",
                           "Required model configuration parameter is missing")
-                problems.add(("Prediction input", key))
+                problems.add((Stage.PREDICTION, key))
 
         text_sources = [c for c in model.get("text_weight_columns", []) if isinstance(c, str)]
         for col in text_sources:
-            read("Prediction input", "Text source", col,
-                 "model.text_weight_columns; must exist in features CSV", from_csv=True)
+            read(Stage.PREDICTION, "Text source", col,
+                 "model.text_weight_columns", from_csv=True)
         for col in model.get("output_columns", []):
             if isinstance(col, str):
-                read("Prediction input", "Output metadata", col,
-                     "model.output_columns; copied from original CSV", from_csv=True)
+                read(Stage.PREDICTION, "Output metadata", col,
+                     "model.output_columns", from_csv=True)
         if "output_columns" not in model:
-            self._add("Prediction input", "Output metadata", "model.output_columns",
+            self._add(Stage.PREDICTION, "Output metadata", "model.output_columns",
                       "Config error", "Required output_columns configuration is missing")
-            problems.add(("Prediction input", "output_columns"))
+            problems.add((Stage.PREDICTION, "output_columns"))
 
         # FeaturePreprocessor order: one-hot, feature interactions, derived features,
         # fillna, text weighting, conditional adjustment, pruning, clipping, scaling.
@@ -204,11 +293,11 @@ class DiagnosticsTab(WorkspaceTab):
         for col in one_hot:
             if not isinstance(col, str):
                 continue
-            result = read("One-hot encoding", "Reads and drops", col, "model.one_hot_columns")
+            result = read(Stage.ONE_HOT, "Reads and drops", col, "model.one_hot_columns")
             if result not in ("Missing", "Blocked", "Removed") and actual is not None:
                 available.discard(col)
                 removed.add(col)
-            self._add("One-hot encoding", "Creates", f"{col}_*", "Dynamic" if result != "Missing" else "Blocked",
+            self._add(Stage.ONE_HOT, "Creates", f"{col}_*", "Dynamic" if result != "Missing" else "Blocked",
                       "Dummy-column names depend on observed categorical values")
 
         for rule in model.get("feature_interactions", []):
@@ -218,9 +307,9 @@ class DiagnosticsTab(WorkspaceTab):
             if not isinstance(target, str):
                 continue
             inputs = rule.get("input_columns", [])
-            ok = consume_inputs("Feature interactions", "Reads", inputs,
+            ok = consume_inputs(Stage.INTERACTIONS, "Reads", inputs,
                                 f"model.feature_interactions; method: {rule.get('method')}")
-            create("Feature interactions", target, ok,
+            create(Stage.INTERACTIONS, target, ok,
                    f"From {inputs}; method: {rule.get('method')}")
 
         for rule in model.get("derived_features", []):
@@ -230,20 +319,20 @@ class DiagnosticsTab(WorkspaceTab):
             if not isinstance(target, str):
                 continue
             inputs = rule.get("input_columns", [])
-            ok = consume_inputs("Derived features", "Reads", inputs,
+            ok = consume_inputs(Stage.DERIVED, "Reads", inputs,
                                 f"model.derived_features; method: {rule.get('method')}")
-            create("Derived features", target, ok,
+            create(Stage.DERIVED, target, ok,
                    f"From {inputs}; method: {rule.get('method')}")
 
         for col in model.get("fillna", {}):
-            read("Fill NaNs", "Fills existing", col,
-                 "model.fillna; configured column must exist; no column is created")
+            read(Stage.FILL_NA, "Fills existing", col,
+                 "model.fillna")
 
         for col in text_sources:
-            source_status = read("Text weighting", "Reads source", col,
-                                 "model.text_weight_columns; missing input is fatal")
+            source_status = read(Stage.TEXT_WEIGHTING, "Reads source", col,
+                                 "model.text_weight_columns")
             weights_file = f"{self._profile_name}_{col}_weights.yml"
-            create("Text weighting", f"{col}_score",
+            create(Stage.TEXT_WEIGHTING, f"{col}_score",
                    source_status not in ("Missing", "Blocked", "Removed"),
                    f"{col} → {weights_file} → {col}_score; existing values overwritten; "
                    "rule file validated by scorer at runtime")
@@ -251,27 +340,27 @@ class DiagnosticsTab(WorkspaceTab):
         rule = model.get("conditional_adjustment")
         if isinstance(rule, dict) and rule:
             inputs = [rule.get("flag_col"), rule.get("target_col")]
-            ok = consume_inputs("Conditional adjustment", "Reads", inputs,
+            ok = consume_inputs(Stage.CONDITIONAL, "Reads", inputs,
                                 "model.conditional_adjustment")
             target = rule.get("new_col")
             if isinstance(target, str):
-                create("Conditional adjustment", target, ok,
+                create(Stage.CONDITIONAL, target, ok,
                        f"From {inputs}; factor: {rule.get('factor')}")
 
         for col in model.get("ignore_columns", []):
-            result = read("Pruning", "Ignores", col,
-                          "model.ignore_columns; named columns must exist")
+            result = read(Stage.PRUNING, "Ignores", col,
+                          "model.ignore_columns")
             if result not in ("Missing", "Blocked", "Removed") and actual is not None:
                 available.discard(col)
                 removed.add(col)
-        self._add("Pruning", "Removes", "non-numeric columns", "Runtime",
+        self._add(Stage.PRUNING, "Removes", "non-numeric columns", "Runtime",
                   "Numeric-matrix pruning depends on actual dtypes; headers cannot verify it")
 
         for col, spec in model.get("clip_outliers", {}).items():
-            read("Outlier clipping", "Modifies", col,
+            read(Stage.CLIPPING, "Modifies", col,
                  f"model.clip_outliers; method: {spec.get('method') if isinstance(spec, dict) else '?'}")
         for col, method in model.get("scaler", {}).items():
-            read("Scaling", "Modifies", col, f"model.scaler: {method}")
+            read(Stage.SCALING, "Modifies", col, f"model.scaler: {method}")
 
         wlm = model.get("WeightedLinearModel", {})
         wlm_features = wlm.get("features", {}) if isinstance(wlm, dict) else {}
@@ -280,20 +369,20 @@ class DiagnosticsTab(WorkspaceTab):
             status = state(col)
             # The WLM's post-transform validation is strict for nonzero coefficients.
             if coefficient == 0 and status in ("Missing", "Removed", "Blocked"):
-                self._add("WLM scoring", "Inactive feature", col, "Inactive",
-                          "Coefficient 0; absent after preprocessing is permitted")
+                self._add(Stage.WLM, "Inactive feature", col, "Inactive",
+                          "coefficient: 0 (inactive)")
             else:
-                read("WLM scoring", "Uses feature", col,
-                     f"coefficient: {coefficient}; must survive numeric pruning when nonzero")
+                read(Stage.WLM, "Uses feature", col,
+                     f"model.WeightedLinearModel.features; coefficient: {coefficient}")
 
         score_col = model.get("score_key")
         if isinstance(score_col, str) and score_col:
-            self._add("Score output", "Creates", score_col, "Output",
-                      "model.score_key; prediction score written to scored CSV")
+            self._add(Stage.SCORE_OUTPUT, "Creates", score_col, "Output",
+                      "model.score_key")
         else:
-            self._add("Score output", "Creates", "model.score_key", "Config error",
+            self._add(Stage.SCORE_OUTPUT, "Creates", "model.score_key", "Config error",
                       "Required model score_key parameter is missing")
-            problems.add(("Score output", "score_key"))
+            problems.add((Stage.SCORE_OUTPUT, "score_key"))
 
         scored_columns = set(model.get("output_columns", [])) | set(
             [model["id_column"]] if isinstance(model.get("id_column"), str) else [])
@@ -304,13 +393,13 @@ class DiagnosticsTab(WorkspaceTab):
             if isinstance(col, str):
                 status = "Output" if col in scored_columns else "Missing"
                 if status == "Missing":
-                    problems.add(("Tier classification", col))
-                self._add("Tier classification", "Reads scored CSV", col, status,
-                          f"tiers.{key}; expected from prediction output")
+                    problems.add((Stage.TIERS, col))
+                self._add(Stage.TIERS, "Reads scored CSV", col, status,
+                          f"tiers.{key}")
         for key in ("output_tier_column", "output_raw_tier_column"):
             col = tiers.get(key)
             if isinstance(col, str):
-                self._add("Tier classification", "Creates", col, "Output", f"tiers.{key}")
+                self._add(Stage.TIERS, "Creates", col, "Output", f"tiers.{key}")
 
         if actual is None:
             headline = f"{self._profile_name} — features CSV unavailable; configuration lineage only"
@@ -325,9 +414,10 @@ class DiagnosticsTab(WorkspaceTab):
         self.sources.setText(csv_note + yaml_note +
                              "  |  Header-only static analysis; dtypes, rule-file contents, "
                              "and runtime-generated dummy columns are not verified.")
+        self.table.setSortingEnabled(True)
 
     def has_unsaved_changes(self) -> bool:
-        """Diagnostics is read-only."""
+        """Lineage is read-only."""
         return False
 
     def save_if_dirty(self) -> bool:

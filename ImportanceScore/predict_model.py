@@ -9,7 +9,7 @@ It orchestrates the end-to-end prediction workflow:
 3.  Initializes a `BuildManifest` to track all file artifacts for reproducibility.
 4.  Executes the feature preprocessing pipeline.
 5.  Generates raw model scores.
-6.  Optionally scales the scores and saves the final output.
+6.  Saves unscaled model scores as the final output.
 7.  Saves a manifest file listing all inputs for the run.
 
 This module is designed to be run as a command-line script.
@@ -21,13 +21,13 @@ from pathlib import Path
 import sys
 from typing import Dict, Any, Optional
 
+from GeoVectorTools.logger_formatter import configure_logging
 from ImportanceScore.features import FeaturePreprocessor
 from ImportanceScore.manifest import Manifest
-from ImportanceScore.schema import MODEL_CONFIG_SCHEMA
+from ImportanceScore.schema import MODEL_CONFIG_SCHEMA, reject_output_scaling
 from ImportanceScore.weighted_linear_model import WeightedLinearModel
 import pandas as pd
 from sklearn.ensemble import IsolationForest
-from sklearn.preprocessing import MinMaxScaler
 from YMLEditor.yaml_reader import ConfigLoader  # Using a generic YAML loader
 
 # A soft dependency on SHAP is used for model explainability.
@@ -75,6 +75,11 @@ class ModelPredictor:
         self.category = category
         self.source_config_path = source_config_path
         self.preprocessing_config = preprocessing_config
+        if "scaling" in output_config:
+            raise ValueError(
+                "Model output scaling is no longer supported. Remove the top-level "
+                "'scaling' setting; per-feature 'scaler' settings remain supported."
+            )
         self.output_config = output_config
         self.model = model
         self.model_name = getattr(self.model, 'model_name', 'Unknown')
@@ -104,8 +109,18 @@ class ModelPredictor:
         self.original_features_df = pd.read_csv(features_path, dtype={id_column: str}, )
         self._validate_input_columns()
 
-        self.preprocessed_features_df, _, _ = self.preprocessor.transform(self.original_features_df,
-                                                                          training=False)
+        try:
+            self.preprocessed_features_df, _, _ = self.preprocessor.transform(
+                self.original_features_df, training=False)
+        except ValueError as exc:
+            # Add domain context only where the originating config section is known.
+            if "Cannot clip outliers" in str(exc):
+                raise ValueError(
+                    f"{exc}\n"
+                    "  Check Model configuration -> clip_outliers. "
+                    "Remove stale column rules or restore the missing feature columns."
+                ) from exc
+            raise
         self._validate_model_features()
 
         LOGGER.info("Calculating predictions")
@@ -132,14 +147,13 @@ class ModelPredictor:
     def _validate_input_columns(self) -> None:
         """Reject missing configured CSV columns before preprocessing or writing files.
 
-        Text-weight sources and output metadata must exist before preprocessing.
+        Output metadata and identifiers must exist before preprocessing.
         Null values within an existing column are handled separately.
         """
         available = set(self.original_features_df.columns)
         required = {
             "id_column": [self.preprocessing_config["id_column"]],
             "name_column": [self.preprocessing_config["name_column"]],
-            "text_weight_columns": self.preprocessing_config.get("text_weight_columns", []),
             "output_columns": self.output_config["output_columns"],
         }
         missing = {
@@ -152,14 +166,14 @@ class ModelPredictor:
             return
 
         details = "\n".join(
-            f"  {setting}: {', '.join(columns)}" for setting, columns in missing.items()
+            f"  Model configuration -> {setting}: {', '.join(columns)}"
+            for setting, columns in missing.items()
         )
         raise ValueError(
-            "Configured source column(s) are missing from the features CSV.\n"
-            f"  Configuration: {self.source_config_path}\n"
+            "Column(s) are missing from the features CSV:\n"
+                        f"{details}\n"
+            f"  Available columns: {', '.join(self.original_features_df.columns)}\n"
             f"  Features: {self.features_path}\n"
-            f"{details}\n"
-            f"  Available columns: {', '.join(self.original_features_df.columns)}"
         )
 
     def _validate_model_features(self) -> None:
@@ -180,13 +194,11 @@ class ModelPredictor:
         ]
         if missing:
             raise ValueError(
-                "Configured WLM feature(s) missing after preprocessing: "
+                "Missing configured features: "
                 f"{', '.join(missing)}\n"
-                f"  Configuration: {self.source_config_path}\n"
+                "  Check Model configuration -> WeightedLinearModel -> features.\n"
                 f"  Features: {self.features_path}\n"
-                "  Check preprocessing transformations, ignored columns, and "
-                "non-numeric inputs.\n"
-                "  Available model columns: "
+                "  Available features: "
                 + ", ".join(self.preprocessed_features_df.columns)
             )
 
@@ -194,9 +206,12 @@ class ModelPredictor:
         """Checks for NaN values in raw predictions and fails fast if they exist."""
         if self.raw_predictions.isnull().any():
             invalid_count = self.raw_predictions.isnull().sum()
-            LOGGER.error("Prediction failed for %d item(s): model produced NaN scores. "
-                         "Update the 'fillna' section in '%s_model.yml' to provide a default "
-                         "value.", invalid_count, self.category, )
+            LOGGER.error(
+                "Model prediction failed for %d item(s): model produced NaN scores. "
+                "Check Model configuration -> fillna for missing-value handling, "
+                "and WeightedLinearModel -> features for active coefficients.",
+                invalid_count,
+            )
             sys.exit(1)
 
     def generate_explanation_report(self, explain_output_path: Path) -> None:
@@ -275,8 +290,8 @@ class ModelPredictor:
         else:
             if not grouping_key:
                 LOGGER.warning(
-                    "Cannot generate anomaly deviation scores: 'anomaly_group_key' is not "
-                    "defined in the model configuration. Add "
+                    "Cannot generate deviation scores: Model configuration -> "
+                    "anomaly_group_key is not defined. Add "
                     "'anomaly_group_key: <column_name>' using a peer-group column such as "
                     "'sub_category'.")
             else:
@@ -344,9 +359,10 @@ class ModelPredictor:
     def save_results(self, output_path: Path) -> None:
         """Finalizes and saves the predicted scores to a CSV file.
 
-        This method handles the final, optional scaling of the raw scores
-        based on the `scaling` block in the configuration before saving the
-        output.
+        Save unscaled model predictions, preserving their sign and ordering.
+
+        Only the existing CSV rounding is applied; feature-level scaling is
+        performed earlier by FeaturePreprocessor and remains unchanged.
 
         Args:
             output_path (Path): The path to save the final output CSV.
@@ -362,7 +378,7 @@ class ModelPredictor:
             raise ValueError("Error - configured output column(s) "
                              f"{missing_columns} are missing from the features file\n '"
                              f"{self.features_path}'. "
-                             "Update 'output_columns' in the model configuration or restore the "
+                             "Check Model configuration -> output_columns or restore the "
                              "missing "
                              f"column(s).\n Available columns: "
                              f"{available_columns}")
@@ -372,28 +388,7 @@ class ModelPredictor:
         except Exception as exc:
             raise ValueError(f"Save Results Error. \nColumns: {output_columns}. \nError: {exc}")
 
-        final_scores = self.raw_predictions.copy()
-
-        if scaling_config := self.output_config.get("scaling"):
-            min_s = scaling_config['min']
-            max_s = scaling_config['max']
-
-            LOGGER.debug("Scaling scores to relative range [%s, %s] per configuration", min_s,
-                         max_s, )
-
-            # --- Complex Logic: Handle scaling edge case ---
-            # If all scores in the batch are identical, the min-max scaler would
-            # produce NaNs due to division by zero. We handle this by mapping
-            # all scores to the midpoint of the target range.
-            if final_scores.min() == final_scores.max():
-                midpoint = (min_s + max_s) / 2
-                final_scores[:] = midpoint
-            else:
-                scaler = MinMaxScaler(feature_range=(min_s, max_s))
-                scaled_values = scaler.fit_transform(final_scores.values.reshape(-1, 1))
-                final_scores = pd.Series(scaled_values.flatten())
-
-        output_df[self.score_column_name] = final_scores.round(ROUNDING_PRECISION)
+        output_df[self.score_column_name] = self.raw_predictions.round(ROUNDING_PRECISION).to_numpy()
 
         final_columns = output_columns + [self.score_column_name]
         LOGGER.debug("Output features: %s", final_columns)
@@ -415,28 +410,20 @@ def main() -> None:
     parser.add_argument("--category", type=str, required=True, help="Category name (e.g., 'poi').")
     parser.add_argument("--explain", action="store_true",
                         help="Generate a feature contribution report.")
-    # parser.add_argument("--show-anomalies", action="store_true", help="Generate a report of
-    # data anomalies.")
 
     parser.add_argument("-v", "--verbose", action="store_true",
                         help="Enable verbose debug logging.", )
 
     args = parser.parse_args()
 
-    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
-                        format="%(message)s", )
+    configure_logging(verbose=args.verbose)
+
 
     explain_path = None
     if args.explain:
         out_p = args.output
         # Create a path like '.../my_output_explain.csv' from '.../my_output.csv'
         explain_path = out_p.with_name(f"{out_p.stem}_explain{out_p.suffix}")
-
-    # anomaly_path = None
-    # if args.show_anomalies:
-    #    out_p = args.output
-    # Create a path like '.../my_output_anomalies.csv'
-    #    anomaly_path = out_p.with_name(f"{out_p.stem}_anomalies{out_p.suffix}")
 
     file_paths = {
         "model_path": args.model, "features_path": args.features, "config_path": args.config,
@@ -450,6 +437,7 @@ def main() -> None:
             if not file_paths[p].exists():
                 raise FileNotFoundError(f"Required file not found: {file_paths[p]}")
 
+        reject_output_scaling(file_paths["config_path"])
         loader = ConfigLoader(MODEL_CONFIG_SCHEMA)
         live_config = loader.read(file_paths["config_path"])
 
@@ -463,11 +451,11 @@ def main() -> None:
         ]
         if missing_parameters:
             raise ValueError(
-                f"Missing required model configuration parameter(s) in {args.config}: "
+                "Missing required Model configuration setting(s): "
                 + ", ".join(missing_parameters)
             )
         if not isinstance(live_config["output_columns"], list):
-            raise ValueError(f"output_columns must be a list in {args.config}")
+            raise ValueError("Model configuration -> output_columns must be a list")
 
         model = manifest.load_joblib(file_paths["model_path"])
 
@@ -494,7 +482,7 @@ def main() -> None:
     output_columns = list(dict.fromkeys(output_columns))
 
     output_config = {
-        "output_columns": output_columns, "scaling": live_config.get("scaling"),
+        "output_columns": output_columns,
         "output_score_column": live_config["score_key"],
     }
 
@@ -519,8 +507,14 @@ def main() -> None:
 
         predictor.save_results(file_paths["output_path"])
         LOGGER.info("Prediction complete")
-    except Exception as e:
-        LOGGER.exception("Prediction failed: %s", e)
+    except Exception as exc:
+        # Each physical output line must carry its own ERROR prefix. The build
+        # subprocess reader classifies lines independently; multiline logging
+        # records otherwise cause continuation lines to appear as INFO.
+        lines = str(exc).splitlines() or [repr(exc)]
+        LOGGER.error("Model prediction failed: %s", lines[0])
+        for line in lines[1:]:
+            LOGGER.error("%s", line)
         sys.exit(1)
 
 

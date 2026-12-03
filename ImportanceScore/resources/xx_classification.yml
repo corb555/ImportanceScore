@@ -1,0 +1,42 @@
+config_type: "Classification"
+# Peaks - SAMPLE!!
+
+# Change the OSM key filters from natural/volcano to extract different entities
+# Change the features coefficients for other entity types.
+keys:
+  natural:
+    filters:
+      - volcano
+      - peak
+
+enrichment:
+  - file_suffix: "peaks_wikipedia_enrich.csv"
+    columns:
+      - article_length
+      - link_count
+
+features:
+  # Peaks are ranked by elevation, OSM tag count, wikipedia article length, text name matches, and sub-category matches
+  - ele:
+      coefficient: .005
+      mode: "value"
+  - tag_count:
+      coefficient: 0.5
+      mode: "value"
+  - wikipedia:
+      mode: "asis"
+      coefficient: 0
+  - article_length:
+      mode: "value"
+      coefficient: .00004
+  - item_name_score:
+      mode: "value"
+      coefficient: 1.00
+  - sub_category_score:
+      mode: "value"
+      coefficient: 0.5
+
+# These generally don't need changing
+score_key: score
+output_tag: tier
+require_name: true

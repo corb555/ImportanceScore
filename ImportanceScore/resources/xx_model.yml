@@ -1,0 +1,46 @@
+config_type: ModelConfig
+
+model: WLM
+regressor_target: base_score
+id_column: osm_id
+name_column: item_name
+
+scaling:
+  min: 0
+  max: 100
+
+fillna:
+  len: 0
+  item_name: ""
+  wikipedia: ""
+  ele: 0
+
+conditional_adjustment:
+
+ignore_columns:
+  - osm_id
+  - score
+  - tier
+  - lat
+  - lon
+  - item_name
+
+output_columns:
+  - osm_id
+  - item_name
+  - lat
+  - lon
+  - osm_category
+  - sub_category
+
+text_weight_columns:
+  - item_name
+  - sub_category
+
+clip_outliers:
+  tag_count:
+    method: threshold
+    max: 20
+  article_length:
+    method: threshold
+    max: 35000  

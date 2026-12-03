@@ -264,6 +264,8 @@ def get_target_column(config, model_name: str):
     model_type = get_model_type(model_name)
     if model_type == "classification":
         return config["classifier_target"]
+    elif model_type == "rule_based":
+        return ""
     else:
         return config["regressor_target"]
 

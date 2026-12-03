@@ -1,3 +1,34 @@
+"""Cerberus schemas and model configuration validation."""
+
+from pathlib import Path
+
+import yaml
+
+
+def reject_output_scaling(config_path: Path) -> None:
+    """Reject the retired final-score scaling configuration before schema loading.
+
+    Feature-level ``scaler`` settings are valid and are not affected.
+
+    Args:
+        config_path: Path to the model YAML configuration.
+
+    Raises:
+        ValueError: If the YAML contains a top-level ``scaling`` key.
+        OSError: If the configuration cannot be read.
+        yaml.YAMLError: If the configuration is invalid YAML.
+    """
+    with Path(config_path).open("r", encoding="utf-8") as stream:
+        config = yaml.safe_load(stream)
+
+    if isinstance(config, dict) and "scaling" in config:
+        raise ValueError(
+            "Model configuration -> scaling is no longer supported. "
+            "Remove the top-level 'scaling' block. Feature-level 'scaler' "
+            "settings remain supported."
+        )
+
+
 CATEGORY_TIER_SCHEMA = {
     'type': 'dict', 'required': True, 'schema': {
         'tier_id': {'type': 'integer', 'required': True},
@@ -5,21 +36,27 @@ CATEGORY_TIER_SCHEMA = {
     }
 }
 
-GEOTIER_CONFIG_SCHEMA = {
-    'config_type': {'type': 'string', 'required': True, 'allowed': ["GeoTierConfig"]},
-    'id_column': {'type': 'string', 'required': True},
-    'score_column': {'type': 'string', 'required': True}, 'classification': {
-        'type': 'string', 'required': False, 'default': 'percentile',
-        'allowed': ['percentile', 'score']
-    }, 'output_tier_column': {'type': 'string', 'required': True},
-    'output_raw_tier_column': {'type': 'string', 'required': True},
-    'spatial_separation': {'type': 'boolean', 'required': False, 'default': True},
-    'default_tier_id': {'type': 'integer', 'required': False, 'default': 0},
-    'ignore_scores_below': {'type': 'float', 'required': False, 'default': 0.0},
-    'approximate_distance': {'type': 'boolean', 'required': False, 'default': False},
-    'density_modifier': {'type': 'float', 'required': False, 'default': 1.0},
-    'tiers': {'type': 'list', 'required': True, 'schema': CATEGORY_TIER_SCHEMA},
+GEOTIER_GENERAL_SCHEMA = {
+    "desc": {"type": "string", "required": False},
+    "id_column": {"type": "string", "required": True},
+    "score_column": {"type": "string", "required": True},
+    "classification": {"type": "string", "required": False, "default": "percentile",
+                       "allowed": ["percentile", "score"]},
+    "output_tier_column": {"type": "string", "required": True},
+    "output_raw_tier_column": {"type": "string", "required": True},
+    "spatial_separation": {"type": "boolean", "required": False, "default": True},
+    "default_tier_id": {"type": "integer", "required": False, "default": 0},
+    "ignore_scores_below": {"type": "number", "required": False, "default": 0.0},
+    "approximate_distance": {"type": "boolean", "required": False, "default": False},
+    "density_modifier": {"type": "number", "required": False, "default": 1.0, "min": 0.000000001},
 }
+
+GEOTIER_CONFIG_SCHEMA = {
+    "config_type": {"type": "string", "required": True, "allowed": ["GeoTierConfig"]},
+    "general": {"type": "dict", "required": True, "schema": GEOTIER_GENERAL_SCHEMA},
+    "tiers": {"type": "list", "required": True, "schema": CATEGORY_TIER_SCHEMA},
+}
+
 
 # Schema for Model config
 #
@@ -45,12 +82,9 @@ MODEL_CONFIG_SCHEMA = {
 
     'id_column': {'type': 'string', 'required': True},
     'name_column': {'type': 'string', 'required': True},
-    'regressor_target': {'type': 'string', 'required': True},
-    'base_score_column': {'type': 'string', 'required': False},
 
     # Output naming used by scoring/prediction.
     'score_key': {'type': 'string', 'required': True},
-    #'output_tag': {'type': 'string', 'required': True},
 
     # WLM-specific scoring configuration.
     'WeightedLinearModel': {
@@ -70,16 +104,7 @@ MODEL_CONFIG_SCHEMA = {
     'logr': {'type': 'dict', 'required': False}, 'svm': {'type': 'dict', 'required': False},
     'svr': {'type': 'dict', 'required': False}, 'lr': {'type': 'dict', 'required': False},
 
-    'scaling': {
-        'type': 'dict', 'required': False, 'schema': {
-            'min': {'type': 'number', 'required': True},
-            'max': {'type': 'number', 'required': True},
-        }
-    },
-
-    'text_weight_columns': {
-        'type': 'list', 'schema': {'type': 'string'}, 'required': False, 'default': []
-    }, 'one_hot_columns': {
+    'one_hot_columns': {
         'type': 'list', 'schema': {'type': 'string'}, 'required': False, 'default': []
     }, 'fillna': {
         'type': 'dict', 'required': False, 'valuesrules': {'type': ['number', 'string', 'boolean']}
@@ -147,7 +172,7 @@ MODEL_CONFIG_SCHEMA = {
 
 FEATURE_DEFINITION_SCHEMA = {
     'type': 'dict', 'schema': {
-        # Extraction representation used by ExtractOSM.
+        # Extraction representation used by GeoVectorTools.
         'mode': {
             'type': 'string', 'required': True, 'allowed': ['value', 'asis', 'presence', 'score'],
         },
@@ -160,6 +185,8 @@ FEATURES_CONFIG_SCHEMA = {
     # OSM extraction/classification rules that determine which source records and
     # base columns become part of the category feature table.
     'osm_filter': {'type': 'dict', 'required': True},
+    'extract_osm': {'type': 'dict', 'required': False},
+
     'id_column': {'type': 'string', 'required': True},
 
     'require_name': {
@@ -170,15 +197,23 @@ FEATURES_CONFIG_SCHEMA = {
         'type': 'list', 'schema': {'type': 'integer'}, 'required': False,
     },
 
-    # External enrichment files merged into the canonical feature CSV.
+    # Named CSV merge rules. The GeoVectorTools step does not use these rules;
+    # EnrichFeatures pairs each name with an explicit --enrichment NAME=FILE.
     'enrichment': {
-        'type': 'list', 'required': False, 'schema': {
+        'type': 'dict', 'required': False,
+        'keysrules': {'type': 'string', 'empty': False},
+        'valuesrules': {
             'type': 'dict', 'schema': {
-                'file_suffix': {'type': 'string', 'required': True}, 'columns': {
-                    'type': 'list', 'required': True, 'schema': {'type': 'string'}
-                }
-            }
-        }
+                'columns': {
+                    'type': 'list', 'required': True, 'empty': False,
+                    'schema': {'type': 'string', 'empty': False},
+                },
+                'mode': {
+                    'type': 'string', 'required': False,
+                    'allowed': ['safe', 'overwrite'],
+                },
+            },
+        },
     },
 
     # Canonical feature-table columns. Feature construction owns this list;
@@ -199,6 +234,13 @@ FEATURES_CONFIG_SCHEMA = {
 CLASSIFICATION_SCHEMA = FEATURES_CONFIG_SCHEMA
 
 TEXT_WEIGHTS_SCHEMA = {
+    "columns": {
+        "type": "dict", "required": True, "schema": {
+            "source": {"type": "string", "required": True, "empty": False},
+            "output": {"type": "string", "required": True, "empty": False},
+        },
+    },
+    # An empty list intentionally produces zero scores for all input rows.
     "text_weights": {
         "type": "list", "required": True, "schema": {
             "type": "dict", "schema": {
@@ -211,4 +253,45 @@ TEXT_WEIGHTS_SCHEMA = {
             },
         },
     }
+}
+
+
+# EnrichFeatures configuration: independent from the legacy Features YAML.
+# Matches {category}_enrichment.yml (no config_type field).
+ENRICHMENT_SCHEMA = {
+    'id_column': {'type': 'string', 'required': True, 'empty': False},
+    'enrichment': {
+        'type': 'dict', 'required': True, 'empty': False,
+        'keysrules': {'type': 'string', 'empty': False},
+        'valuesrules': {
+            'type': 'dict', 'schema': {
+                'columns': {
+                    'type': 'list', 'required': True, 'empty': False,
+                    'schema': {'type': 'string', 'empty': False},
+                },
+                'mode': {
+                    'type': 'string', 'required': False,
+                    'allowed': ['safe', 'overwrite'],
+                },
+            },
+        },
+    },
+}
+
+# Editor-level shape validation only. Full semantic validation of VectorLayers
+# must use TileWorks.vector_layer_config.validate_document; the many cross-field
+# checks (source branches, field references, geometry, Martin, extraction) cannot
+# be represented faithfully by this intentionally minimal Cerberus schema.
+OMT_SCHEMA = {
+    'config_type': {
+        'type': 'string', 'required': True, 'allowed': ['VectorLayers'],
+    },
+    'schema_version': {
+        'type': 'integer', 'required': True, 'allowed': [1],
+    },
+    'defaults': {'type': 'dict', 'required': False},
+    'layers': {
+        'type': 'list', 'required': True, 'empty': False,
+        'schema': {'type': 'dict'},
+    },
 }

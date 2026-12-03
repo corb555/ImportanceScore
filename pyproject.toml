@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ImportanceScore"
-version = "1.4"
+version = "1.5"
 description = "A tool for creating heuristic and ML-based importance scores."
 authors = [{ name = "corb555" }]
 readme = "docs/readme.md"
@@ -44,6 +44,7 @@ importance-predict = "ImportanceScore.predict_model:main"
 importance-tune = "ImportanceScore.tune_model:main"
 importance-rank = "ImportanceScore.importance_rank:main"
 text-frequency-score = "ImportanceScore.idf_frequency_score:main"
+text-score = "ImportanceScore.text_score:main"
 
 # --- Define Optional Dependencies ---
 # Install with: `pip install .[tuning,viz]`

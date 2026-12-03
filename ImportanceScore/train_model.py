@@ -11,7 +11,7 @@ from typing import List, Dict
 from ImportanceScore.data_loader import DataLoader
 from ImportanceScore.features import FeaturePreprocessor
 from ImportanceScore.model import (ImportanceModel, get_model, get_model_type)
-from ImportanceScore.schema import MODEL_CONFIG_SCHEMA
+from ImportanceScore.schema import MODEL_CONFIG_SCHEMA, reject_output_scaling
 import joblib
 import numpy as np
 import pandas as pd
@@ -47,10 +47,10 @@ def train(
         df = pd.read_csv(file_paths["features_path"])
         y = None
         labeled_mask = np.ones(len(df), dtype=bool)
-        X, _, _ = preprocessor.transform(df, training=False)
+        #X, _, _ = preprocessor.transform(df, training=False)
 
         model = get_model(model_name, config=config, weights=wlm_config)
-        mdl = ImportanceModel(X, y, labeled_mask, model, model_name, original_df=df)
+        mdl = ImportanceModel(None, y, labeled_mask, model, model_name, original_df=df)
     else:
         # Scikit-learn Regressor or Classifier.
         LOGGER.info("Loading and merging features and targets")
@@ -189,6 +189,7 @@ def main():
                 LOGGER.debug("%s=%s", name, path)
 
     try:
+        reject_output_scaling(file_paths["model_config_path"])
         loader = ConfigLoader(MODEL_CONFIG_SCHEMA)
         model_config = loader.read(file_paths["model_config_path"])
         model_name = model_config.get("model")

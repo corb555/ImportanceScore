@@ -18,10 +18,8 @@ TF-IDF or learned text models:
 - The scorer is useful for domain rules, overrides, suppressions, and known
   high-value or low-value terms where the desired effect is known in advance.
 
-The public entry point is ``apply_text_weights``. For each configured source text
-column it loads ``<category>_<column>_weights.yml``, evaluates the column against
-``match`` and ``contains`` rules, and writes a sibling ``<column>_score`` column
-into the provided DataFrame.
+The public entry point is ``apply_text_weights``. It reads an explicitly supplied
+weights file and writes one configured numeric score column into the DataFrame.
 
 Rule behavior is  simple:
 
@@ -35,8 +33,7 @@ Rule behavior is  simple:
 from pathlib import Path
 import re
 import string
-import sys
-from typing import Dict, List, Tuple
+from typing import Dict, Tuple, Any
 import unicodedata
 
 from flashtext import KeywordProcessor
@@ -109,156 +106,59 @@ class _TextScorer:
 
 
 def apply_text_weights(
-        df: pd.DataFrame, text_weight_columns: List[str], category: str, config_dir: str = "config",
-        verbose: bool = True, *, source_config_path: Path | None = None
+        df: pd.DataFrame, *, source_column: str, score_column: str,
+        weights_file: Path, verbose: bool = True,
+        rules: Tuple[Dict[str, int], Dict[str, int]] | None = None
 ) -> None:
+    """Score a source text column using an explicitly declared weights file.
+
+    Modifies ``df`` in place. The rule precedence matches the original scorer.
+    A missing source or invalid weights file raises a contextual exception.
     """
-    Apply explicit text-weight rules to one or more DataFrame columns in place.
-
-    For each source column in ``text_weight_columns``, this function loads:
-
-        ``<config_dir>/<category>_<column>_weights.yml``
-
-    and creates a numeric sibling column named ``<column>_score``.
-
-    This is a deterministic rule engine, not a corpus-based scorer such as TF-IDF.
-    The resulting values come directly from user-authored YAML weights. Use this
-    routine when particular phrases should have known domain-specific effects,
-    including boosts, suppressions, or exact-name overrides. Use a learned text
-    scorer when the goal is to infer useful term weights statistically from a
-    training corpus.
-
-    Matching stages:
-
-    1. Punctuation-only ``contains`` rules are matched with regex and accumulated.
-    2. Full-string ``match`` rules set an exact override score.
-    3. Word-like ``contains`` rules are matched with FlashText; the longest match
-       contributes its configured weight.
-
-    Args:
-        df: DataFrame to modify. Source text columns are read and score columns are
-            added directly to this object.
-        text_weight_columns: Names of text columns to score independently.
-        category: Domain/category prefix used to select each YAML rule file.
-        config_dir: Directory containing text-weight YAML files.
-        verbose: When true, print rule-file and match diagnostics.
-        source_config_path: Root model YAML specifying ``text_weight_columns``.
-            Used for actionable diagnostics; not required for scoring.
-
-    Returns:
-        None. ``df`` is modified in place.
-
-    Notes:
-        Every configured source column must exist. Missing sources raise ValueError
-        before any score columns are changed. Existing score columns are deliberately
-        recalculated; missing or malformed rule files remain fatal.
-    """
-    missing_sources = list(dict.fromkeys(
-        col for col in text_weight_columns if col not in df.columns
-    ))
-    if missing_sources:
-        source = (str(source_config_path) if source_config_path is not None
-                  else "the model YAML configuration (path unavailable)")
+    if source_column not in df.columns:
         raise ValueError(
-            "Text weighting requires source column(s) missing from the input data: "
-            f"{', '.join(repr(col) for col in missing_sources)}.\n"
-            f"  Configured by: {source}\n"
-            "  Setting: text_weight_columns\n"
-            f"  Available columns: {', '.join(map(str, df.columns))}\n"
-            "  To fix: Correct text_weight_columns or the upstream features CSV."
-        )
+            f"TextScore input is missing source column {source_column!r}. "
+            f"Available columns: {list(df.columns)}")
+    if score_column in df.columns:
+        raise ValueError(f"TextScore output column {score_column!r} already exists")
 
-    for col in text_weight_columns:
-        config_path = Path(config_dir) / f"{category}_{col}_weights.yml"
-        log_msg(verbose, f" ➡️ Applying text weights from: {config_path}")
+    weights_file = Path(weights_file)
+    log_msg(verbose, f"Applying text weights from: {weights_file}")
+    contains_phrases, match_phrases = rules if rules is not None else read_text_weights_config(weights_file)
+    contains_phrases = contains_phrases.copy()  # Punctuation rules are removed locally.
+    df[score_column] = 0
+    normalized_text_series = df[source_column].fillna('').apply(normalize_text)
 
-        try:
-            contains_phrases, match_phrases = read_text_weights_config(config_path)
-        except FileNotFoundError:
-            source = (str(source_config_path) if source_config_path is not None
-                      else "the model YAML configuration (path unavailable)")
-            log_msg(True,
-                    "\n❌ FATAL ERROR: Missing text-weight configuration\n"
-                    f"  Missing file: {config_path}\n"
-                    f"  Configured by: {source}\n"
-                    f"  Setting: text_weight_columns (entry: {col!r})\n"
-                    f"  Category: {category}\n"
-                    "  To fix: Check the column name in text_weight_columns in the model\n"
-                    "          YAML. If it is correct, create the missing weights file\n"
-                    "          using the expected <category>_<column>_weights.yml name.\n")
-            sys.exit(1)
-        except ValueError as exc:
-            source = (str(source_config_path) if source_config_path is not None
-                      else "the model YAML configuration (path unavailable)")
-            log_msg(True,
-                    f"\n❌ FATAL ERROR: Invalid text-weight configuration: {exc}\n"
-                    f"  Weights file: {config_path}\n"
-                    f"  Referenced by: {source}\n"
-                    f"  Setting: text_weight_columns (entry: {col!r})\n"
-                    "  To fix: Correct the weights YAML file or its reference in the\n"
-                    "          model configuration.\n")
-            sys.exit(1)
+    # STAGE 0: punctuation-only rules add to the score.
+    punct_phrases = {p: w for p, w in contains_phrases.items()
+                     if not any(c.isalnum() for c in p)}
+    for symbol, weight in punct_phrases.items():
+        mask = normalized_text_series.str.contains(re.escape(symbol), regex=True)
+        df.loc[mask, score_column] += weight
+        log_msg(verbose, f"   - Regex matched {symbol!r} in {mask.sum()} rows.")
+    for symbol in punct_phrases:
+        del contains_phrases[symbol]
 
-        score_col = f"{col}_score"
+    # STAGE 1: exact rules overwrite punctuation contributions.
+    if match_phrases:
+        normalized_match = {normalize_text(p): w for p, w in match_phrases.items()}
+        for phrase, weight in normalized_match.items():
+            mask = normalized_text_series == phrase
+            df.loc[mask, score_column] = weight
 
-        df[score_col] = 0
+    # STAGE 2: longest FlashText phrase adds its weight (existing behavior).
+    if contains_phrases:
+        normalized_contains = {normalize_text(p): w for p, w in contains_phrases.items()}
+        scorer = _TextScorer(normalized_contains)
+        df[score_column] += normalized_text_series.apply(scorer)
 
-        # Normalize once
-        normalized_text_series = df[col].fillna('').apply(normalize_text)
-
-        # --- STAGE 0: Punctuation / Non-Alphanumeric (Regex) ---
-        # Identify "contains" rules that have NO alphanumeric characters (e.g. "(" or "-")
-        # FlashText is bad at these, so we use Pandas str.contains
-        punct_phrases = {p: w for p, w in contains_phrases.items() if
-                         not any(c.isalnum() for c in p)}
-
-        if punct_phrases:
-            for symbol, weight in punct_phrases.items():
-                # We search on the NORMALIZED text to match the config keys
-                mask = normalized_text_series.str.contains(re.escape(symbol), regex=True)
-                df.loc[mask, score_col] += weight
-                log_msg(verbose, f"   - Regex matched '{symbol}' in {mask.sum()} rows.")
-
-            # Remove them from FlashText dict to prevent double processing/errors
-            for symbol in punct_phrases:
-                del contains_phrases[symbol]
-
-        # --- STAGE 1: Exact Match (Highest Precedence) ---
-        if match_phrases:
-            normalized_match = {normalize_text(p): w for p, w in match_phrases.items()}
-            for phrase, weight in normalized_match.items():
-                # Note: This overwrites previous scores (like regex) if an exact match is found.
-                # This logic assumes Exact Match is the final authority.
-                mask = (normalized_text_series == phrase)
-                df.loc[mask, score_col] = weight
-
-        # --- STAGE 2: Contains (FlashText) ---
-        if contains_phrases:
-            normalized_contains = {normalize_text(p): w for p, w in contains_phrases.items()}
-
-            # Only process rows that haven't been finalized by Exact Match
-            # (We DO add to rows that only had Regex hits, unless Exact matched them too)
-            # Logic: If current score is 0 OR it came from Stage 0, we can add FlashText score?
-            # Current logic: If Exact Match hit, we are done. If not, we add FlashText.
-            # But wait: FlashText replaces 0. It doesn't ADD to Stage 0.
-
-            # We want FlashText to ADD to whatever is there (e.g. Regex score)
-            # UNLESS Exact Match already set a score.
-            # Actually, standard behavior is usually additive for "contains".
-
-            scorer = _TextScorer(normalized_contains)
-            contains_scores = normalized_text_series.apply(scorer)
-
-            # Add FlashText scores to existing scores (which might include Stage 0 regex results)
-            df[score_col] += contains_scores
-
-        matches = (df[score_col] != 0).sum()
-        log_msg(verbose, f"  ✅ Assigned text weights to '{score_col}' for {matches} rows.")
+    matches = (df[score_column] != 0).sum()
+    log_msg(verbose, f"  ✅ Assigned text weights to {score_column!r} for {matches} rows.")
 
 
-def read_text_weights_config(path: Path) -> Tuple[Dict[str, int], Dict[str, int]]:
+def read_text_score_config(path: Path) -> tuple[str, str, Dict[str, int], Dict[str, int]]:
     """
-    Load and validate one declarative text-weight rule file.
+    Load column mapping and validated text-weight rules from one YAML file.
 
     The YAML config contains weighted tiers with optional ``contains`` and ``match``
     phrase lists. This function flattens those tiers into two direct rule mappings:
@@ -272,12 +172,12 @@ def read_text_weights_config(path: Path) -> Tuple[Dict[str, int], Dict[str, int]
         path: YAML configuration file to load.
 
     Returns:
-        ``(contains_phrases, match_phrases)``.
+        ``(source_column, output_column, contains_phrases, match_phrases)``.
 
     Raises:
         FileNotFoundError: If the configuration file does not exist.
         ValueError: If the file cannot be parsed, fails schema validation, or
-            defines no usable ``contains`` or ``match`` phrases.
+            contains malformed rule entries.
     """
     try:
         manifest = Manifest()
@@ -290,6 +190,14 @@ def read_text_weights_config(path: Path) -> Tuple[Dict[str, int], Dict[str, int]
     except Exception as e:
         # Wrap other potential parsing errors in a ValueError for clarity.
         raise ValueError(f"Could not read or parse config '{path}':\n  {e}")
+
+    columns = config["columns"]
+    source_column = columns["source"]
+    output_column = columns["output"]
+    if not source_column.strip() or not output_column.strip():
+        raise ValueError(f"Column names must not be blank in {path}")
+    if source_column == output_column:
+        raise ValueError(f"Source and output columns must differ in {path}")
 
     contains_phrases: Dict[str, int] = {}
     match_phrases: Dict[str, int] = {}
@@ -307,10 +215,15 @@ def read_text_weights_config(path: Path) -> Tuple[Dict[str, int], Dict[str, int]
             if phrase:
                 match_phrases[phrase] = weight
 
-    if not contains_phrases and not match_phrases:
-        # This should also be a fatal error, as an empty config is a mistake.
-        raise ValueError(f"No phrases defined in 'contains' or 'match' blocks in {path}")
+    if config["text_weights"] and not contains_phrases and not match_phrases:
+        raise ValueError(f"Nonempty text_weights has no usable phrases in {path}")
 
+    return source_column, output_column, contains_phrases, match_phrases
+
+
+def read_text_weights_config(path: Path) -> Tuple[Dict[str, int], Dict[str, int]]:
+    """Return just the rule mappings from a validated weights configuration."""
+    _, _, contains_phrases, match_phrases = read_text_score_config(path)
     return contains_phrases, match_phrases
 
 
@@ -322,6 +235,13 @@ def log_msg(verbose: bool, msg: str) -> None:
 
 # The schema defining the structure of the YAML configuration file.
 text_weights_schema = {
+    "columns": {
+        "type": "dict", "required": True,
+        "schema": {
+            "source": {"type": "string", "required": True, "empty": False},
+            "output": {"type": "string", "required": True, "empty": False},
+        },
+    },
     "text_weights": {
         "type": "list", "required": True, "schema": {
             "type": "dict", "schema": {

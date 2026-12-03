@@ -1,8 +1,8 @@
-# Weighted Linear Model (WLM) Guide
+# Weighted Linear Model (WLM) 
 
 ## Overview
 
-The `WeightedLinearModel` (WLM) is a custom, rule-based regressor designed for creating heuristic-based importance
+The `WeightedLinearModel` (WLM) is a custom, rule-based model designed for creating heuristic-based importance
 scores. Unlike traditional machine learning models that learn from labeled data, the WLM's logic is defined entirely by
 a set of manually configured **coefficients** and rules.
 

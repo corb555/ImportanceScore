@@ -9,14 +9,14 @@ by a dedicated configuration block.
 """
 
 import logging
-from pathlib import Path
 from typing import Dict, Any, List, Tuple
 
-from ImportanceScore.text_weight_score import apply_text_weights
 import numpy as np
 import pandas as pd
 from sklearn.preprocessing import (QuantileTransformer, PowerTransformer, MinMaxScaler,
                                    RobustScaler, StandardScaler)
+
+LOGGER = logging.getLogger(__name__)
 
 
 # --- Transformation Strategies ---
@@ -28,7 +28,7 @@ def apply_feature_interactions(
     if not config:
         return df
 
-    logger.info("➡️ Applying feature interactions...")
+    LOGGER.info("Applying feature interactions...")
     for rule in config:
         output_col = rule["output_column"]
         input_cols = rule["input_columns"]
@@ -44,7 +44,7 @@ def apply_feature_interactions(
         combined_series = df[input_cols].any(axis=1)
         df[output_col] = combined_series.astype(int)
         num_created = df[output_col].sum()
-        logger.info(
+        LOGGER.info(
             f"  • Created feature '{output_col}' from {input_cols} for {num_created} rows.")
     return df
 
@@ -56,7 +56,7 @@ def apply_derived_features(
     if not config:
         return df
 
-    logger.info("➡️ Applying derived features...")
+    LOGGER.info("Applying derived features...")
 
     operations = {
         "add": lambda left, right: left + right, "subtract": lambda left, right: left - right,
@@ -88,7 +88,7 @@ def apply_derived_features(
             result = operations[method](left, right)
 
         df[output_col] = result
-        logger.info(f"  • Created derived feature '{output_col}' using "
+        LOGGER.info(f"  • Created derived feature '{output_col}' using "
                     f"{left_col} {method} {right_col}.")
 
     return df
@@ -103,10 +103,10 @@ def apply_one_hot_encoding(
     """
     one_hot_columns = config.get("columns", [])
     if not one_hot_columns:
-        logger.info("➡️ No one-hot encoding.")
+        LOGGER.info("➡️ No one-hot encoding.")
         return df, []  # Return an empty list
 
-    logger.info(f"➡️ One hot encoding columns: {one_hot_columns}")
+    LOGGER.info(f"➡️ One hot encoding columns: {one_hot_columns}")
 
     new_dummy_columns = []  # <-- CHANGE 2: Create a list to track new columns
 
@@ -117,7 +117,7 @@ def apply_one_hot_encoding(
         dummies = pd.get_dummies(df[col], prefix=col, dtype=int)
         new_dummy_columns.extend(dummies.columns.tolist())  # Add new names to the list
         df = pd.concat([df, dummies], axis=1)
-        logger.info(f"  • Encoded '{col}' into {len(dummies.columns)} new columns.")
+        LOGGER.info(f"  • Encoded '{col}' into {len(dummies.columns)} new columns.")
 
     final_df = df.drop(columns=one_hot_columns, errors="ignore")
     return final_df, new_dummy_columns
@@ -128,18 +128,18 @@ def apply_fillna(
         logger: logging.Logger, category: str
 ) -> pd.DataFrame:
     """Validates and fills missing values based on the 'fillna' config block."""
-    logger.info("➡️ Validating and filling NaNs...")
+    LOGGER.info("➡️ Validating and filling NaNs...")
 
     missing = [col for col in config if col not in df.columns]
     if missing:
-        raise ValueError(f"Cannot apply fillna: configured column(s) missing: {missing}")
+        raise ValueError(f"fillna missing columns(s): '{missing}'")
 
     for col, fill_value in config.items():
         if df[col].isnull().any():
             nan_count = df[col].isnull().sum()
             df[col] = df[col].fillna(fill_value)
             log_fill_value = f"'{fill_value}'" if isinstance(fill_value, str) else fill_value
-            logger.info(f"  • Filled {nan_count} NaN row(s) in '{col}' with: {log_fill_value}")
+            LOGGER.info(f"  • Filled {nan_count} NaN row(s) in '{col}' with: {log_fill_value}")
 
     unhandled_nan_columns = [col for col in df.columns if
                              col not in suppress_warnings_for and df[col].isnull().any()]
@@ -164,22 +164,8 @@ def apply_fillna(
 
         raise ValueError(error_message)
 
-    logger.info("  ✅ All NaN values resolved.")
+    LOGGER.info("  ✅ All NaN values resolved.")
 
-    return df
-
-
-def apply_text_weight_scoring(
-        df: pd.DataFrame, config: Dict[str, Any], category: str, logger: logging.Logger,
-        *, source_config_path: Path | None = None
-) -> pd.DataFrame:
-    """Apply text weights, retaining the model YAML path for diagnostics."""
-    text_weight_cols = config.get("columns", [])
-    if not text_weight_cols:
-        return df
-
-    apply_text_weights(df, text_weight_cols, category, "config",
-                       source_config_path=source_config_path)
     return df
 
 
@@ -190,7 +176,7 @@ def apply_conditional_adjustment(
     if not config:
         return df
 
-    logger.info("➡️ Applying conditional adjustments...")
+    LOGGER.info("Applying conditional adjustments...")
     required = ("flag_col", "target_col", "new_col", "factor")
     missing_settings = [key for key in required if key not in config]
     if missing_settings:
@@ -200,13 +186,13 @@ def apply_conditional_adjustment(
     new_col, factor = config["new_col"], config["factor"]
     missing = [col for col in (flag_col, target_col) if col not in df.columns]
     if missing:
-        raise ValueError(f"Cannot apply conditional adjustment '{new_col}': "
+        raise ValueError(f"Conditional adjustment '{new_col}': "
                          f"missing input column(s): {missing}")
 
     modified_rows_mask = (df[flag_col] == 1)
     modified_count = modified_rows_mask.sum()
     df[new_col] = np.where(modified_rows_mask, df[target_col] * factor, df[target_col])
-    logger.info(f"  • Conditionally scaled {modified_count} rows in '{target_col}'.")
+    LOGGER.info(f"  • Conditionally scaled {modified_count} rows in '{target_col}'.")
     return df
 
 
@@ -215,13 +201,13 @@ def clip_outliers(
 ) -> pd.DataFrame:
     """Clips outliers using methods defined in the 'clip_outliers' config block."""
     if not config:
-        logger.info("➡️ No outliers clipped.")
+        LOGGER.info("➡️ No outliers clipped.")
         return df
 
-    logger.info("➡️ Clipping outliers...")
+    LOGGER.info("➡️ Clipping outliers...")
     missing = [col for col in config if col not in df.columns]
     if missing:
-        raise ValueError(f"Cannot clip outliers: configured column(s) missing: {missing}")
+        raise ValueError(f"clip outliers missing column(s): '{missing}'")
 
     for col, spec in config.items():
         method = spec["method"]
@@ -243,7 +229,7 @@ def clip_outliers(
         num_clipped = (df[col] != clipped_series).sum()
         if num_clipped > 0:
             new_min, new_max = clipped_series.min(), clipped_series.max()
-            logger.info(f"  • {col} ({method}): Clipped {num_clipped} values. "
+            LOGGER.info(f"  • {col} ({method}): Clipped {num_clipped} values. "
                         f"Range changed from [{original_min:.2f}, {original_max:.2f}] "
                         f"to [{new_min:.2f}, {new_max:.2f}].")
         df[col] = clipped_series
@@ -257,7 +243,7 @@ def scale_features(
     if not config:
         return X
 
-    logger.info("➡️ Scaling numeric features...")
+    LOGGER.info("➡️ Scaling numeric features...")
     is_binary = X.apply(lambda col: set(col.dropna().unique()).issubset({0, 1}))
     non_binary_cols = [col for col in X.columns if not is_binary.get(col, False)]
 
@@ -268,20 +254,20 @@ def scale_features(
 
     missing = [col for col in config if col not in X.columns]
     if missing:
-        raise ValueError(f"Cannot scale features: configured column(s) missing: {missing}")
+        raise ValueError(f"Cannot scale features:  column(s) missing: {missing}")
 
     for col, scale_type in config.items():
         if scale_type != "sublinear" and scale_type not in scalers:
             raise ValueError(f"Unsupported scaler {scale_type!r} for {col!r}")
         if col not in non_binary_cols:
-            logger.debug("Skipping scaling for binary feature %r", col)
+            LOGGER.debug("Skipping scaling for binary feature %r", col)
             continue
         if scale_type == "sublinear":
             X[col] = X[col].apply(lambda x: x ** 0.4 if pd.notnull(x) and x >= 0 else x)
-            logger.info(f"  • Scaled '{col}' using sublinear exponent (x**0.4).")
+            LOGGER.info(f"  • Scaled '{col}' using sublinear exponent (x**0.4).")
         else:
             X[[col]] = scalers[scale_type]().fit_transform(X[[col]])
-            logger.info(f"  • Scaled '{col}' using '{scale_type}' scaler.")
+            LOGGER.info(f"  • Scaled '{col}' using '{scale_type}' scaler.")
     return X
 
 
@@ -295,25 +281,25 @@ def prune_columns(df: pd.DataFrame, ignore_columns: List[str],
     automatically omitted because the model matrix is numeric; their removal
     is reported at debug level for provenance.
     """
-    logger.info("Pruning columns to create feature matrix")
+    LOGGER.info("Pruning columns to create feature matrix")
     missing = [col for col in ignore_columns if col not in df.columns]
     if missing:
-        raise ValueError(f"Cannot prune features: ignore_columns references "
+        raise ValueError(f"ignore_columns  "
                          f"missing column(s): {missing}")
     df = df.drop(columns=ignore_columns)
     numeric_dtypes = ["int64", "float64", "bool"]
     non_numeric = df.select_dtypes(exclude=numeric_dtypes).columns.tolist()
     df = df.drop(columns=non_numeric)
-    logger.debug("Ignored columns dropped: %s", ignore_columns)
-    logger.debug("Non-numeric columns dropped: %s", non_numeric or "none")
+    LOGGER.debug("Ignored columns dropped: %s", ignore_columns)
+    LOGGER.debug("Non-numeric columns dropped: %s", non_numeric or "none")
     return df
 
 
 def report_feature_coverage(df: pd.DataFrame, logger: logging.Logger,
                             threshold_percent: float = 1) -> None:
     """Log feature coverage; low coverage is advisory, not a fatal error."""
-    logger.info("Feature column coverage")
+    LOGGER.debug("Feature column coverage")
     for column in df.columns:
         coverage = df[column].fillna(0).ne(0).mean()
-        log = logger.debug if coverage >= threshold_percent / 100 else logger.warning
+        log = LOGGER.debug if coverage >= threshold_percent / 100 else LOGGER.warning
         log("Feature %r coverage: %.2f%% filled", column, coverage * 100)
